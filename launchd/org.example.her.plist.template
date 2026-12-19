@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 由 scripts/install.sh 填充 __占位符__ 后写到 ~/Library/LaunchAgents/ -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.example.her</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__HER_DIR__/bin/her</string>
+    <string>tick</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__HOME__/.her</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+  </dict>
+  <!-- 每 30 分钟 tick 一次；开机/登录后立刻 tick 一次，错过的任务当天补跑 -->
+  <!-- 每小时 :00 和 :30 准点触发（任务时间如 18:00 准时跑；合盖错过的会在唤醒后补触发一次） -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Minute</key><integer>30</integer></dict>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__HOME__/.her/logs/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.her/logs/launchd.err.log</string>
+</dict>
+</plist>

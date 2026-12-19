@@ -1,0 +1,27 @@
+name = "companion-mail"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+account_id = "00000000000000000000000000000004" # 用户 个人账号 DemoOwner@example.com's Account
+workers_dev = true
+
+# GET /portrait.png 由静态资源直接返回（不进 Worker）；其他路径进 Worker
+[assets]
+directory = "./public"
+
+# 入站邮件队列，每条 14 天过期
+[[kv_namespaces]]
+binding = "INBOX"
+id = "00000000000000000000000000000006" # companion-mail-inbox
+
+# 只能发往 用户 已在 Email Routing 验证的地址
+[[send_email]]
+name = "SEND"
+destination_address = "demoowner@example.com"
+
+[vars]
+COMPANION_ADDRESS = "companion@example.org"
+COMPANION_NAME = "her"
+OWNER_ADDRESS = "demoowner@example.com"
+ALLOWED_SENDERS = "demoowner@example.com" # 逗号分隔
+
+# secret（wrangler secret put，不在此文件）：COMPANION_MAIL_TOKEN — 值在钥匙串 service her.companion-mail / account companion@example.org

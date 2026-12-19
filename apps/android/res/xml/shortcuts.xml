@@ -1,0 +1,5 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="history" android:shortcutShortLabel="@string/history" android:icon="@drawable/companion">
+        <intent android:action="org.example.companion.HISTORY" android:targetPackage="org.example.companion" android:targetClass="org.example.companion.Talk"/>
+    </shortcut>
+</shortcuts>

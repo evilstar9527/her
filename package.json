@@ -1,0 +1,10 @@
+{
+  "name": "her",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "用户 的本机个人助理 her：飞书 todo、代码库日报、日报草稿、记忆提炼、brain MCP、飞书私聊让本机 claude 干活",
+  "bin": { "her": "bin/her" },
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=22.13.0" }
+}

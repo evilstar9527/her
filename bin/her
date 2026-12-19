@@ -1,0 +1,20 @@
+#!/usr/bin/env node
+// her —— 用户 跑在本机的个人助理（原名 local-assistant / pa）
+//   her tick                                   到点且今天没跑过的任务依次运行（launchd 每 30 分钟调一次）
+//   her run <job> [--dry-run] [--date YYYY-MM-DD]   手动运行：todo | repo-digest | daily-report | distill
+//   her status                                 各任务上次运行、lark 登录、飞书 token、钥匙串
+//   her secret set|get|list [name] [account]   钥匙串（service 前缀 local-assistant.，历史名字；get 只显示是否存在，不显示值）
+//   her send-test                              给自己发一条测试私信
+//   her mcp                                    启动 brain MCP server（stdio）
+//   her chat [--stdin] [--no-send] [--fake-claude <path>]   飞书私聊机器人 → 本机 claude 干活（launchd 常驻）
+//   her attach <path> [--name <显示名>]          飞书私聊会话里把文件发到当前话题
+//   her context [--for chat|terminal|codex]      当前情境（时间、待办、今天推送过什么、最近会话）
+//   her handoff --transcript <jsonl> --session <id> [--cwd <cwd>]   把一个会话写回 brain/journal「## 会话」
+//   her hook session-start|session-end           Claude Code hooks 入口
+//   her sync-codex                               brain/CORE.md + preferences/general.md → ~/.codex/AGENTS.md 标记块
+import { main } from '../src/cli.mjs'
+
+main(process.argv.slice(2)).then(
+  (code) => process.exit(code ?? 0),
+  (e) => { process.stderr.write(`her: ${e.message}\n`); process.exit(1) },
+)

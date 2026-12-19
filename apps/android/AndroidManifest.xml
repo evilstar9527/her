@@ -1,0 +1,66 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.companion" android:versionCode="116" android:versionName="0.116">
+  <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36"/>
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+  <uses-feature android:name="android.hardware.camera" android:required="false"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+  <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <queries><intent>
+    <action android:name="android.intent.action.MAIN"/>
+    <category android:name="android.intent.category.LAUNCHER"/>
+  </intent></queries>
+  <application android:label="her" android:allowBackup="false" android:icon="@drawable/companion" android:theme="@android:style/Theme.Material.NoActionBar" android:networkSecurityConfig="@xml/network">
+    <activity android:name=".History" android:windowSoftInputMode="adjustResize" android:exported="false"/>
+    <activity android:name=".Talk" android:exported="true" android:launchMode="singleTask">
+      <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+    <activity android:name=".Main" android:theme="@android:style/Theme.Material.Dialog.NoActionBar" android:taskAffinity="org.example.companion.voice" android:excludeFromRecents="true" android:launchMode="singleTask" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.ASSIST"/>
+        <action android:name="android.intent.action.VOICE_COMMAND"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+    </activity>
+    <service android:name=".Health$Standby" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+    <receiver android:name=".Health" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED"/>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+      </intent-filter>
+    </receiver>
+    <receiver android:name=".Health$Probe" android:exported="true" android:permission="android.permission.DUMP"/>
+    <receiver android:name=".PhoneActions$BindDisplay" android:exported="true" android:permission="android.permission.DUMP"/>
+    <receiver android:name=".Food$Page" android:process=":actions" android:exported="true" android:permission="android.permission.DUMP"/>
+    <receiver android:name=".PhoneActions$Cancel" android:process=":actions" android:exported="false"/>
+    <service android:name=".Inbox" android:label="her 通知感知" android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+    </service>
+    <service android:name=".ActionLink" android:exported="false"/>
+    <service android:name=".Food" android:process=":actions" android:exported="true" android:label="her 手机操作" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/food"/>
+    </service>
+    <service android:name=".PowerBridge" android:exported="true" android:label="her 电源键兼容模式" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/power_bridge"/>
+    </service>
+    <service android:name=".SharedScreen" android:exported="false" android:foregroundServiceType="mediaProjection"/>
+    <service android:name=".Call" android:stopWithTask="false" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback|camera"/>
+    <service android:name=".Tile" android:label="和 her 聊天" android:icon="@drawable/companion" android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+    </service>
+  </application>
+</manifest>

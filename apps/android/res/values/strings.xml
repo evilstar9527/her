@@ -1,0 +1,5 @@
+<resources>
+  <string name="power_description">在一加 ColorOS 上，小布唤醒浮窗出现后打开 her。只监听小布窗口切换，不读取屏幕文字、截图或按键。其他方式打开相同浮窗也可能触发。仅在解锁状态生效，可随时在这里关闭。</string>
+  <string name="food_description">平时仅统计美团、京东、微信、飞书、哔哩哔哩、QQ 音乐和 Folo 的常用导航按钮和相邻步骤，不记录输入内容。语音任务中将匹配的常用入口作为参考。仅在语音任务期间读取目标应用的可见控件和短文本，过滤敏感字段后经 Mac 发给百炼判断下一步。只操作独立屏，控件不足时将目标窗口截图经 Mac 发给百炼，不保存截图。锁屏或点击任务通知可停止。遇到高风险操作请自行接手。</string>
+  <string name="history">聊天记录</string>
+</resources>
