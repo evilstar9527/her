@@ -20,12 +20,20 @@ export async function gatherFacts({ probe = false, cfg = config } = {}) {
   f.lark = await larkAuthStatus()
   f.extraLark = await Promise.all((cfg.feishu.extraAccounts || []).map(async (a) => ({ name: a.name, profile: a.profile, st: await larkAuthStatus(a.profile) })))
   f.feishuSecret = (await settle(secrets.get('feishu', cfg.feishu.appId), () => null)) != null
-  const fb = await import('./models/fallback.mjs')
-  f.fallback = { enabled: !!cfg.llm.fallback?.enabled, st: fb.loadFallbackState(), secretLines: fb.codexInstructionSecrets() }
-  if (f.fallback.enabled) f.fallback.login = await fb.codexLoginStatus()
-  if (probe) {
-    const llm = await import('./models/llm.mjs')
-    f.claude = await settle((async () => { const bin = llm.resolveClaude(); const p = await llm.probe(); return { ok: p.ok, ms: p.ms, bin, error: p.ok ? null : '返回内容不对' } })(), (e) => ({ ok: false, error: redact(e.message) }))
+  const fb = await import('./models/gateway.mjs')
+  if(process.env.HER_EDGE_DIR){
+    f.cloud=true
+    f.claude=await settle((async()=>{
+      if(!await fb.deepseekKey())return {ok:false,error:'缺少云端凭据'}
+      return {ok:!probe||/^ok$/i.test(await fb.cloudText('只回复 ok',{timeoutMs:12000,fallback:false}))}
+    })(),()=>({ok:false,error:'云端模型不可用'}))
+  }else{
+    f.fallback = { enabled: !!cfg.llm.fallback?.enabled, st: fb.loadFallbackState(), secretLines: fb.codexInstructionSecrets() }
+    if (f.fallback.enabled) f.fallback.login = await fb.codexLoginStatus()
+    if (probe) {
+      const llm = await import('./models/gateway.mjs')
+      f.claude = await settle((async () => { const bin = llm.resolveClaude(); const p = await llm.probe(); return { ok: p.ok, ms: p.ms, bin, error: p.ok ? null : '返回内容不对' } })(), (e) => ({ ok: false, error: redact(e.message) }))
+    }
   }
   if (cfg.mail?.enabled) {
     const { mailbox } = await import('../tools/mail/index.mjs')
@@ -36,7 +44,7 @@ export async function gatherFacts({ probe = false, cfg = config } = {}) {
     if (cfg.companion.mail?.enabled) f.companionMailToken = !!(await settle(secrets.getService(cfg.companion.mail.keychainService, cfg.companion.mail.keychainAccount), () => null))
     if (cfg.gate?.enabled) {
       const { loadGateState } = await import('../life/initiative/state.mjs')
-      f.gate = { st: loadGateState(), keyOk: !!(await settle((await import('./models/bailian.mjs')).bailianKey(), () => null)) }
+      f.gate = { st: loadGateState(), keyOk: !!(await settle((await import('./models/gateway.mjs')).bailianKey(), () => null)) }
     }
   }
   return f
@@ -53,7 +61,7 @@ export function health(f) {
   for (const a of f.extraLark || []) add(`lark:${a.profile}`, a.st.ok, `飞书 ${a.name} 账号登录`, `运行 lark-cli --profile ${a.profile} auth login（${a.st.error || a.st.tokenStatus || '?'}）`)
   if (f.feishuSecret != null) add('feishu-bot', f.feishuSecret, '飞书机器人密钥', '钥匙串缺飞书机器人 secret：her secret set feishu')
   const outage = f.fallback?.st?.outage
-  if (f.claude) add('claude', f.claude.ok, 'Claude', clip(f.claude.error || '', 200), true)
+  if (f.claude) add('claude', f.claude.ok, f.cloud?'DeepSeek':'Claude', clip(f.claude.error || '', 200), true)
   else if (f.fallback) add('claude', !outage, 'Claude', `中转故障中（${outage ? localStamp(new Date(f.fallback.st.since)) : ''} 起），由 GPT 兜底`, true)
   if (f.fallback?.enabled && f.fallback.login) add('gpt-fallback', f.fallback.login.ok, 'GPT 兜底', `codex 不可用：${clip(f.fallback.login.text || '', 120)}`)
   if (f.fallback?.secretLines) add('codex-agents', !f.fallback.secretLines.length, 'Codex 全局说明', `~/.codex/AGENTS.md 第 ${f.fallback.secretLines.join('、')} 行像密钥：每次 GPT 兜底都会发给模型，删掉并吊销`)

@@ -65,5 +65,20 @@ export function activity(db,persist){
     }
     return [...sources.values()]
   }
-  return {record,phone,day,context,control,recent,enabled:()=>!log.paused}
+  // Count distinct past dates, not polling frequency. Never use as a live signal.
+  function rhythms(now){
+    if(log.paused)return []
+    const today=localDate(now),hour=localHM(now).slice(0,2),days=new Map()
+    for(const {source,label,end} of log.rows){
+      if(end>=now||now-end>30*86400000||localHM(end).slice(0,2)!==hour)continue
+      const date=localDate(end)
+      if(date===today)continue
+      const key=source+' '+label.split('·')[0]
+      if(!days.has(key))days.set(key,new Set())
+      days.get(key).add(date)
+    }
+    return [...days].filter(([,dates])=>dates.size>=3)
+      .map(([sample,dates])=>({hour,sample,days:dates.size})).sort((a,b)=>b.days-a.days).slice(0,3)
+  }
+  return {record,phone,day,context,control,recent,rhythms,enabled:()=>!log.paused}
 }

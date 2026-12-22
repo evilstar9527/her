@@ -7,9 +7,13 @@ import { prepare, privateOnly } from '../../mind/privacy.mjs'
 export async function phoneInput(text,memory) {
   const user=text.trim()
   if (!user || user.length>1200 || containsSecret(user) || user.includes(MASK)) return {reply:'请发简短、不含密钥的内容。'}
+  const key=randomUUID()
+  if(memory.chatOnly){
+    if(user.startsWith('/'))return {reply:'任务服务暂不可用，未执行。'}
+    return {reply:await memory.chat(key,user,false,null,'手机')}
+  }
   const food=!memory.hasExecution?.() && meal(user)
   if (food) return {food}
-  const key=randomUUID()
   const group=!memory.hasExecution?.() && await memory.resolveGroup?.(user,'phone')
   if (group?.literal) return {reply:group.literal}
   if (group?.group) {
@@ -48,6 +52,9 @@ export async function serveInput(req,res,memory) {
     }
     const {text}=JSON.parse(Buffer.concat(parts))
     if (typeof text!=='string') return send(400,{})
-    send(200,await phoneInput(text,memory))
+    const started=performance.now()
+    const result=await phoneInput(text,memory)
+    send(200,result)
+    try{memory.metric?.('phoneReply',performance.now()-started)}catch{}
   } catch { send(500,{}) }
 }

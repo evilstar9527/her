@@ -2,7 +2,7 @@ import '../scripts/test-env.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
-import {voiceMind} from '../src/mind/dialogue.mjs'
+import {voiceMind,conversationalMind} from '../src/mind/dialogue.mjs'
 import {companionCore} from '../src/core/mobile.mjs'
 import {screens} from '../src/tools/mobile/screen.mjs'
 import {relay} from '../src/channels/voice/call.mjs'
@@ -533,4 +533,83 @@ test('缺少初始渠道只允许修正当前工具或询问，补齐后只派�
   assert.deepEqual(inputs[1].tools.map(x=>x.function.name).sort(),['compose','reply'])
   const unsafe=scripted(call('compose',draft),mobile('其他任务'))
   await assert.rejects(unsafe.think({utterance:'后台微信给演示发测试'},{signal:new AbortController().signal}))
+})
+
+test('前台先理解接续对象，后台不能改写对话选定的任务',async()=>{
+  for(const target of ['mobile:abc','mobile:xyz',null]){
+    const messages=[target?call('revise',{goal:'换一份书单',target:'mobile:abc',operation:'update'}):call('reply',{answer:'换个故事吧。'}),
+      call('mobile',{operation:'update',app:'阅读',goal:'更换书单',context:'',target})]
+    const inputs=[]
+    const think=conversationalMind({key:async()=>'test',request:async(_,opts)=>{
+      inputs.push(JSON.parse(opts.body))
+      return Response.json({choices:[{message:messages.shift()}]})
+    }})
+    let expanded=0
+    const result=await think({utterance:'换成另一种吧',context:{
+      thread:{messages:[{role:'user',content:'讲个故事'},{role:'assistant',content:'[未播完] 很久以前'}]},
+      expand(){expanded++;return {execution:'后台日志'}},
+      currentTasks:[{id:'mobile:abc',app:'阅读',state:'running',goal:'查找书单'}]}},{runtime:{}})
+    assert.equal(inputs[0].messages.at(-2).role,'assistant')
+    assert.match(inputs[0].messages.at(-2).content,/未播完/)
+    assert.doesNotMatch(JSON.stringify(inputs[0]),/后台日志/)
+    assert.ok(!inputs[0].tools.some(t=>t.function.name==='mobile'))
+    assert.equal(!!result.execution,target==='mobile:abc')
+    assert.equal(expanded,target?1:0)
+    if(!target)assert.equal(result.answer,'换个故事吧。')
+  }
+})
+
+test('前台观察不能调用写工具，继续任务不能被执行模型改为新建',async()=>{
+  for(const name of ['inspect','revise']){
+    const goal='接着处理刚才那件事'
+    const messages=[call(name,name==='inspect'?{goal}:{goal,target:'work:1',operation:'resume'}),
+      call('work',{goal,context:'',operation:'start'})]
+    const think=conversationalMind({key:async()=>'test',request:async()=>Response.json({choices:[{message:messages.shift()}]})})
+    const run=()=>think({utterance:goal,context:{currentTasks:[{id:'work:1',state:'paused'}]}},{runtime:{}})
+    if(name==='inspect')await assert.rejects(run,/invalid voice tool/)
+    else assert.equal((await run()).execution,undefined)
+  }
+})
+
+test('同一回合的猜测只预取前台发言，绝不调用执行规划器',async()=>{
+  let plans=0,requests=0
+  const think=conversationalMind({key:async()=>'test',request:async()=>{
+    requests++
+    return Response.json({choices:[{message:call('delegate',{goal:'查询最近动态'})}]})
+  }},async()=>{plans++;return {answer:'好的'}})
+  const input={utterance:'查一下最近动态',context:{}}
+  const prefetch=await think.prepare(input,new AbortController().signal)
+  assert.equal(plans,0)
+  assert.equal((await think(input,{prefetch})).answer,'好的')
+  assert.equal(plans,1)
+  assert.equal(requests,1)
+})
+
+test('会话检索后只可读取候选详情，答复格式错误不重派操作',async()=>{
+  const id='codex:aaaaaaaaaaaa'
+  const q={goal:'阅读当前会话',scope:'sessions',context:''}
+  const {think,inputs}=scripted(call('observe',q),call('observe',{...q,target:id}),
+    call('reply',{invalid:'x'}),call('reply',{answer:'看到了。'}))
+  const reads=[]
+  const result=await think({utterance:'查看当前会话'},{observe:r=>{
+    reads.push(r.target)
+    return r.target?{session:{recent:[]}}:{items:[{id,readOnly:true,host:'Mac'}]}
+  }})
+  assert.equal(result.answer,'看到了。')
+  assert.deepEqual(reads,[undefined,id])
+  assert.deepEqual(inputs[1].tools.find(x=>x.function.name==='observe').function.parameters.properties.target.enum,[id])
+  for(const x of inputs.slice(2))assert.deepEqual(x.tools.map(t=>t.function.name),['reply'])
+})
+
+test('empty session search allows one read-only reformulation before candidate selection',async()=>{
+  const id='codex:aaaaaaaaaaaa'
+  const q={goal:'核对会话',scope:'sessions',context:''}
+  const {think,inputs}=scripted(call('observe',{...q,query:'wrong'}),call('observe',q),
+    call('observe',{...q,target:id}),call('reply',{answer:'看到了。'}))
+  const result=await think({utterance:'查看会话'},{observe:r=>r.query?{items:[]}:r.target?
+    {session:{recent:[]}}:{items:[{id,readOnly:true,host:'Mac'}]}})
+  assert.equal(result.answer,'看到了。')
+  assert.deepEqual(inputs[1].tools.map(x=>x.function.name).sort(),['observe','reply'])
+  assert.equal(inputs[1].tools.find(x=>x.function.name==='observe').function.parameters.properties.target,undefined)
+  assert.deepEqual(inputs[2].tools.find(x=>x.function.name==='observe').function.parameters.properties.target.enum,[id])
 })

@@ -1,3 +1,4 @@
+import {sshPath,sshArgs} from '../tools/work/remote.mjs'
 import {execFile} from 'node:child_process'
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -8,8 +9,22 @@ import {projectRoute} from './projects.mjs'
 import {resolveSession} from './sessions.mjs'
 import {codexRpc} from './session-adapter/rpc.mjs'
 
+// Keep protocol envelopes out of the conversation without changing message
+// IDs, pagination offsets or the raw text used to verify desktop ownership.
+export function transcriptText(role,text){
+  const tag='send_user_message_question_reply'
+  if(role==='user'&&text.startsWith('<'+tag+'>')&&text.endsWith('</'+tag+'>')){
+    try{
+      const pairs=JSON.parse(text.slice(tag.length+2,-tag.length-3))
+      if(Array.isArray(pairs)&&pairs.length&&pairs.every(p=>typeof p?.question==='string'&&typeof p.answer==='string'))
+        return redact(pairs.map(p=>'问　'+p.question+'\n\n答　'+p.answer).join('\n\n'))
+    }catch{}
+  }
+  return redact(text)
+}
+
 const herdr=join(HOME,'.local/bin/herdr-core')
-const source=['reader','read-session'].map(name=>readFileSync(new URL('./session-adapter/'+name+'.mjs',import.meta.url),'utf8')).join('\n')
+export const readerSource=['reader','codex-index','page-index','read-session'].map(name=>readFileSync(new URL('./session-adapter/'+name+'.mjs',import.meta.url),'utf8')).join('\n')
 function run(bin,args,input='',timeout=12000){
   return new Promise((resolve,reject)=>{
     const p=execFile(bin,args,{timeout,maxBuffer:48<<20},(err,out)=>err?reject(Error('session transport failed')):resolve(out))
@@ -17,9 +32,9 @@ function run(bin,args,input='',timeout=12000){
     p.stdin.end(input)
   })
 }
-export async function readTranscript(target,cursor){
-  const code=source+'\nprocess.stdout.write(JSON.stringify(readSession('+JSON.stringify({...target,cursor})+')))'
-  const result=target.remote?await run(herdr,['exec','-i','--on','192.0.2.10','node --input-type=module'],code):
+export async function readTranscript({ssh,...target},cursor){
+  const code=readerSource+'\nprocess.stdout.write(JSON.stringify(readSession('+JSON.stringify({...target,cursor})+')))'
+  const result=ssh?await run('/usr/bin/ssh',[...sshArgs(ssh),sshPath+'node --input-type=module'],code):target.remote?await run(herdr,['exec','-i','--on','192.0.2.10','node --input-type=module'],code):
     await run(process.execPath,['--input-type=module'],code)
   return JSON.parse(result)
 }
@@ -57,10 +72,7 @@ async function codexAction(sid,action,text){
   jobs.add(job)
   job.catch(async()=>{
     if(submitted)return ack.resolve('未核实执行回执，未重复发送。')
-    try{
-      await run('codex',['queue','--thread',sid,'--message',text,'--resume'])
-      ack.resolve('已提交到 Codex 队列，等待会话接收。')
-    }catch{ack.resolve('无法连接 Codex，未核实送达。')}
+    ack.resolve('原客户端未开放直控，未排队。')
   }).finally(()=>{starting.delete(sid);jobs.delete(job);owned.delete(sid)})
   return Promise.race([ack.promise,new Promise(resolve=>setTimeout(resolve,12000,'等待 Codex 回执，请稍后查看会话。').unref())])
 }
@@ -76,9 +88,9 @@ export function sessionStream({work,transfer,resolve=resolveSession,read=readTra
     const binding=signature(target,sid)
     const rows=reset||old?.binding!==binding?new Map():old.rows
     // Filter before pagination so a tool-heavy turn cannot create blank pages.
-    for(const {uid,ts,role,text} of events){
-      if((role==='user'||role==='assistant')&&typeof text==='string'&&text.trim())
-        rows.set(uid,{uid,ts,role,text:redact(text)})
+    for(const {uid,ts,role,text,clientId} of events){
+      if((role==='user'||role==='assistant'||role==='status')&&typeof text==='string'&&text.trim())
+        rows.set(uid,{uid,ts,role,text:transcriptText(role,text),...(clientId?{clientId}:{})})
     }
     const value={target,sid,binding,rows,cursor,missing,managed}
     cache.delete(id)
@@ -96,7 +108,7 @@ export function sessionStream({work,transfer,resolve=resolveSession,read=readTra
       const all=[...rows.values()]
       const end=before>0?Math.min(before,all.length):all.length,start=Math.max(0,end-35)
       const busy=target.kind==='codex'?owned.has(sid):['working','running','busy'].includes(target.state)
-      const controls=managed||missing||starting.has(sid)||target.kind==='claude'&&!['working','running','busy','done','idle'].includes(target.state)?[]:busy?['add','redirect','pause']:['add','resume']
+      const controls=managed||missing||starting.has(sid)||target.kind==='codex'&&!busy&&target.state==='recent activity'||target.kind==='claude'&&!['working','running','busy','done','idle'].includes(target.state)?[]:busy?['add','redirect','pause']:['add','resume']
       return {binding,turn:target.turn,controls,busy,missing,events:all.slice(start,end),before:start,total:all.length}
     }catch{return {unavailable:true,events:[],controls:[]}}
   }
@@ -107,6 +119,7 @@ export function sessionStream({work,transfer,resolve=resolveSession,read=readTra
     const current=await refresh(id)
     if(!current||current.binding!==prior.binding)return '会话已更换，请刷新。'
     const {target,sid}=current
+    if(current.missing||[...current.rows.values()].at(-1)?.uid!==data.stream.events.at(-1)?.uid)return '会话进展已变化，请刷新后继续。'
     const route=action==='resume'&&projectRoute(data.task.workSpace)
     const provider=target.kind==='codex'?'codex':target.remote?'ubuntu':'claude'
     if(route && route!==provider){
@@ -124,25 +137,34 @@ export function sessionStream({work,transfer,resolve=resolveSession,read=readTra
       return transfer({binding:current.binding,workSpace:data.task.workSpace,text,context,title:data.task.title})
     }
     if(target.kind==='codex'){
+      if(!owned.has(sid)&&target.state==='recent activity')return '原会话正在活动，未另起执行。'
       if(!!data.stream.busy!==owned.has(sid))return '当前轮次已变化，未修改。'
       return codexAction(sid,action,text)
     }
-    if(target.turn!==data.stream.turn||!['working','running','busy','done','idle'].includes(target.state))return '已进入另一轮，未执行。'
-    if(text.startsWith('/'))return '直发仅支持普通消息，请在原窗口使用终端命令。'
-    if(action==='pause'||action==='redirect'){
-      if(!['working','running','busy'].includes(target.state))return '该轮次已经结束。'
-      const receipt=JSON.parse(await command(herdr,['interrupt',target.address,'--json']))
-      if(receipt.outcome!=='stopped')return '未核实中断，没有发送新要求。'
-      if(action==='pause')return '已向 Claude 请求中断。'
-      await command(herdr,['wait',target.address])
-      const checked=await refresh(id)
-      // Herdr advances the turn counter when a running turn stops.
-      if(checked?.binding!==prior.binding||checked.target.turn!==target.turn+1||
-         !['idle','done'].includes(checked.target.state))return '窗口已变化，未发送新要求。'
-    }
-    const sent=JSON.parse(await command(herdr,['send','--json',target.address,'--',text]))
-    if(!sent.started)return '未收到启动回执，请核对会话。'
-    return '已投递至 Claude 窗口，等待会话回显。'
+    return controlClaude({target,turn:data.stream.turn,action,text,binding:prior.binding,
+      refresh:()=>refresh(id),command,herdr})
   }
   return {page,apply}
+}
+
+// Shared with the ephemeral SSH worker. Never send after an unverified interrupt.
+export async function controlClaude({target,turn,action,text,binding,refresh,command,herdr,send,structured=false}){
+  const failed=(receipt,delivery='rejected')=>structured?{receipt,delivery}:receipt
+  if(target.turn!==turn||!['working','running','busy','done','idle'].includes(target.state))return failed('已进入另一轮，未执行。')
+  if(text.trimStart().startsWith('/'))return failed('直发仅支持普通消息，请在原窗口使用终端命令。')
+  if(action==='pause'||action==='redirect'){
+    if(!['working','running','busy'].includes(target.state))return failed('该轮次已经结束。')
+    const receipt=JSON.parse(await command(herdr,['interrupt',target.address,'--json']))
+    if(receipt.outcome!=='stopped')return failed('未核实中断，没有发送新要求。')
+    if(action==='pause')return '已向 Claude 请求中断。'
+    await command(herdr,['wait',target.address])
+    const checked=await refresh()
+    // Herdr advances the turn counter when a running turn stops.
+    if(checked?.binding!==binding||checked.target.turn!==target.turn+1||
+       !['idle','done'].includes(checked.target.state))return failed('窗口已变化，未发送新要求。')
+  }
+  if(send)return send()
+  const sent=JSON.parse(await command(herdr,['send','--json',target.address,'--',text]))
+  if(!sent.started)return failed('未收到启动回执，请核对会话。','unknown')
+  return '已投递至 Claude 窗口，等待会话回显。'
 }

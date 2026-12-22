@@ -151,8 +151,8 @@ public class PhoneActions extends ContextWrapper {
                 int port=intent.getIntExtra("wireless",-1);
                 if(port!=0 && (port<1024 || port>65535))return;
                 PendingResult receipt=goAsync();
-                Request req=new Request.Builder().url(Endpoint.URL.replace("ws://","http://").replace("/call","/wireless"))
-                    .header("X-Companion-Client","android").header("X-Companion-Port",String.valueOf(port))
+                Request req=new Request.Builder().url(Endpoint.URL.replace("wss://","https://").replace("ws://","http://").replace("/call","/wireless"))
+                    .header("X-Companion-Client","android").header("X-Companion-History",History.clientKey(context)).header("X-Companion-Port",String.valueOf(port))
                     .post(RequestBody.create(null,new byte[0])).build();
                 Call.client.newCall(req).enqueue(new Callback(){
                     public void onFailure(okhttp3.Call c,java.io.IOException e){android.util.Log.w("CompanionPort",e.getClass().getSimpleName());receipt.finish();}
@@ -166,7 +166,16 @@ public class PhoneActions extends ContextWrapper {
             if(service!=null){
                 Message hello=Message.obtain(null,1);
                 hello.replyTo=lifetime;
-                try{service.send(hello);endpoint=service;}catch(RemoteException ignored){}
+                try{
+                    service.send(hello);
+                    if(endpoint==null||!endpoint.equals(service)){
+                        service.getBinder().linkToDeath(()->new Handler(Looper.getMainLooper()).post(()->{
+                            if(endpoint==service){endpoint=null;TaskChannel.bindingChanged();}
+                        }),0);
+                        endpoint=service;
+                    }
+                    TaskChannel.bindingChanged();
+                }catch(RemoteException ignored){}
             }
             setResultCode(1);
         }
@@ -215,7 +224,7 @@ public class PhoneActions extends ContextWrapper {
         watch(pkg);
         pagePackage=pkg;
         // Continue on the existing task instead of resetting its navigation stack.
-        if(reused && !freshEntry && !freshMusic && !(nearby && reopenNearby) && Intent.ACTION_MAIN.equals(launch.getAction()) && (separateRoot()!=null || id==null))return;
+        if(reused && !freshEntry && Intent.ACTION_MAIN.equals(launch.getAction()) && (separateRoot()!=null || id==null))return;
         if(knownApp(pkg)!=null)launchAt=SystemClock.elapsedRealtime();
         startActivity(launch,ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle());
     }
@@ -301,7 +310,7 @@ public class PhoneActions extends ContextWrapper {
     okhttp3.Call request;
     static final Pattern PRIVATE=Pattern.compile("密码|验证码|身份证|信用卡|银行卡|付款码|支付码|私钥|助记词|收货地址|收件人|登录验证|password|passcode|sign in|one.time.code",Pattern.CASE_INSENSITIVE);
     static final Pattern ORDER=Pattern.compile("提交订单|确认下单|立即下单|去支付|确认支付|立即支付|确认付款|提交并支付");
-    static final Pattern BAD=Pattern.compile("增加|减少|确认|接受|注册|同意|允许|授权|登录|退出|注销|提交|结算|下单|购买|预订|发送|转发|分享|发布|付款|支付|转账|删除|清空|卸载|安装|下载|领取|充值|拨打|呼叫|开通|订阅|收藏|关注|点赞|加入|加购|修改|开启|关闭|切换|重置|保存|申请|绑定|添加|新建|创建|写入|移除|立即|同意|拒绝|举报|拉黑|清理|更新|升级|取消|pay|delete|send|submit|allow|install|buy|log ?in|sign ?(up|in)|call|remove|apply|save|accept|agree|join|enable|disable|update",Pattern.CASE_INSENSITIVE);
+    static final Pattern BAD=Pattern.compile("增加|减少|确认|接受|注册|同意|允许|授权|登录|退出|注销|提交|结算|下单|购买|预订|发送|转发|分享|发布|付款|支付|转账|删除|清空|卸载|安装|下载|领取|充值|拨打|呼叫|开通|订阅|收藏(?!夹)|关注|点赞|加入|加购|修改|开启|关闭|切换|重置|保存|申请|绑定|添加|新建|创建|写入|移除|立即|同意|拒绝|举报|拉黑|清理|更新|升级|取消|checkout|order now|purchase|subscribe|place order|pay|delete|send|submit|allow|install|buy|log ?in|sign ?(up|in)|call|remove|apply|save|accept|agree|join|enable|disable|update",Pattern.CASE_INSENSITIVE);
     public static class Cancel extends BroadcastReceiver {
         public void onReceive(Context c,Intent i){
             if(Food.active!=null)for(PhoneActions a:Food.active.pages.values())
@@ -368,7 +377,7 @@ public class PhoneActions extends ContextWrapper {
             !title.matches(".*(支付|权限请求|相机|通讯录|录音|位置信息|短信|付款|安装|下单|悬浮窗).*") &&
             button!=null && button.refresh() && button.isEnabled() && button.isVisibleToUser()){
             associationAccepted=true;
-            return button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            return driver.perform(button,"tap",null);
         }
         return SystemClock.elapsedRealtime()-launchAt<3000;
     }
@@ -381,7 +390,7 @@ public class PhoneActions extends ContextWrapper {
         food.launching.compareAndSet(this,null);
         if(request!=null)request.cancel();
         resumable=false;treeOnly=false;launchAt=0;associationAccepted=false;startWindow=-1;
-        launchPending=false;freshEntry=false;nearby=false;browse=false;openOnly=false;waiting=false;wechat=null;transferring=reviewTransfer=showResult=false;orderReached=false;
+        launchPending=false;freshEntry=false;browse=false;openOnly=false;waiting=false;wechat=null;transferring=reviewTransfer=showResult=false;orderReached=false;
         pending=null;missingSince=0;
         frame=null;checks=0;request=null;taskDisplay=null;id=null;typed="";seen=false;step=0;skipped=false;cartAllowed=checkoutAllowed=checkingOrder=freeOption=false;target=null;
         handler.removeCallbacksAndMessages(null);
@@ -395,13 +404,13 @@ public class PhoneActions extends ContextWrapper {
         return "操作超时，已停止。";
     }
     boolean resumable,treeOnly;
+    DeviceDriver driver=new DeviceDriver();
     void interruptTask(String reason){
         if(!resumable || id==null){finish(reason);return;}
         event("screen-paused:"+id+":"+reason);
         reset();
     }
     void finish(String msg){
-        if(nearby && seen)reopenNearby=!nearbyVerified;
         if(id!=null){
             if(wechat!=null)event("screen-evidence:"+id+":"+wechat.receipt());
             event("screen-result:"+id+":"+msg);
@@ -419,7 +428,7 @@ public class PhoneActions extends ContextWrapper {
         Display d=displayId>0?getSystemService(DisplayManager.class).getDisplay(displayId):null;
         return d!=null && d.isValid() && d.getName().equals(displayName)?d:null;
     }
-    final OkHttpClient http=new OkHttpClient.Builder().connectTimeout(7,java.util.concurrent.TimeUnit.SECONDS).readTimeout(30,java.util.concurrent.TimeUnit.SECONDS).build();
+    final OkHttpClient http=new OkHttpClient.Builder().followRedirects(false).connectTimeout(7,java.util.concurrent.TimeUnit.SECONDS).readTimeout(30,java.util.concurrent.TimeUnit.SECONDS).build();
     static void transfer(Messenger endpoint,Display display,String pkg,java.util.function.IntConsumer reply){
         if(endpoint==null){reply.accept(0);return;}
         Message m=Message.obtain(null,2);
@@ -437,8 +446,7 @@ public class PhoneActions extends ContextWrapper {
     // A meal checkout request only surfaces the verified order page.
     // Unrequested, cancelled, disconnected or cross-app tasks never surface.
     void verified(String message){
-        if(browse && !orderReached && local!=null)local.verified();
-        nearbyVerified=true;
+
         event("screen-verified:"+id);
         deliver(message);
     }
@@ -530,14 +538,10 @@ public class PhoneActions extends ContextWrapper {
         String app=p.getString("app");
         adaptive=p.optBoolean("adaptive");
         browse=p.optBoolean("browse");
+        driver=new DeviceDriver();
+        driver.enhanced=!p.optBoolean("basicDriver");
         freshEntry=adaptive && browse && p.optBoolean("freshEntry") && !app.isEmpty() &&
                 !p.has("wechat") && !p.has("viewChat") && !p.optBoolean("showResult") && !p.optBoolean("observeOnly");
-        musicFolders=browse && p.optBoolean("musicFolders");
-        nearby=browse && p.optBoolean("nearby") && "美团".equals(app);
-        adaptiveReplay=adaptive && musicFolders && p.optBoolean("reuseFolder") && !p.optBoolean("baseline");
-        nearbyVerified=false;
-        if(nearby && p.optBoolean("freshNearby"))reopenNearby=true;
-        freshMusic=musicFolders && p.optBoolean("freshMusic") && "哔哩哔哩".equals(app);
         if(browse && ((!adaptive && p.optBoolean("showResult")) || p.optBoolean("cart") || p.optBoolean("checkout") ||
                 p.optBoolean("freeOption") || p.has("wechat"))){finish("查询不能执行此操作。");return;}
         cartAllowed=!app.isEmpty() && p.optBoolean("cart");
@@ -547,25 +551,11 @@ public class PhoneActions extends ContextWrapper {
         trail=null;
         if(adaptive && browse && launch!=null && !p.optBoolean("baseline") && p.has("trail") && !p.has("wechat") && !p.has("viewChat"))
             trail=new NavigationTrail(this,launch.getComponent().getPackageName(),p.getJSONArray("trail"));
-        local=new LocalNavigation(this,launch==null || launch.getComponent()==null?"":launch.getComponent().getPackageName(),p.optBoolean("baseline"));
         if(!app.isEmpty() && launch==null){finish("没有找到唯一匹配的应用，请告诉我桌面名称。");return;}
         checkingOrder=resumable && p.optBoolean("observeOnly");
-        reviewTransfer="美团".equals(app) && (checkoutAllowed || checkingOrder) && (p.optBoolean("reviewTransfer") || p.optBoolean("showResult"));
+        reviewTransfer=!app.isEmpty() && (checkoutAllowed || checkingOrder) && (p.optBoolean("reviewTransfer") || p.optBoolean("showResult"));
         showResult=reviewTransfer || (!app.isEmpty() && p.optBoolean("showResult"));
         openOnly=p.optBoolean("openOnly") && launch!=null;
-        directSearch=false;
-        String term=p.optString("searchTerm").trim();
-        if(browse && launch!=null && !term.isEmpty() && term.length()<=40 &&
-            "tv.danmaku.bili".equals(launch.getComponent().getPackageName())){
-            android.net.Uri uri=new android.net.Uri.Builder().scheme("bilibili").authority("search")
-                .appendQueryParameter("keyword",term).build();
-            Intent search=new Intent(Intent.ACTION_VIEW,uri).setPackage("tv.danmaku.bili");
-            ComponentName target=search.resolveActivity(getPackageManager());
-            if(target!=null && "tv.danmaku.bili".equals(target.getPackageName())){
-                launch=search.setComponent(target);
-                directSearch=true;
-            }
-        }
         if(p.has("itemId")){
             String item=p.getString("itemId");
             String pkg=launch==null?"":launch.getComponent().getPackageName();
@@ -604,8 +594,8 @@ public class PhoneActions extends ContextWrapper {
             if(!available(taskDisplay)){finish("独立屏未连接。");return;}
         }
         handler.postDelayed(()->deliver(timeoutMessage()),timeout);
-        boolean settling=freshEntry || freshMusic || (nearby && (!reused || reopenNearby));
-        int launchDelay=local.warmStart()?540:1050;
+        boolean settling=freshEntry;
+        int launchDelay=1050;
         later(wechat!=null?wechat.start(this):openOnly?420:settling?launchDelay:browse && reused?280:750);
         if(settling)earliest=scheduled;
     }
@@ -619,6 +609,7 @@ public class PhoneActions extends ContextWrapper {
     }
     class Item {
         AccessibilityNodeInfo node;
+        int parent;
         String label;
         ArrayList<String> ops=new ArrayList<>();
         Rect bounds=new Rect();
@@ -642,30 +633,51 @@ public class PhoneActions extends ContextWrapper {
     }
     class Page {
         ArrayList<Item> items=new ArrayList<>();
-        int count,window,sortControls;
-        boolean blocked,order,privateData,hasCart;
+        int count,window;
+        boolean blocked,order,privateData,hasCart,incomplete;
         Rect bounds=new Rect();
         ArrayList<Rect> forbidden=new ArrayList<>();
         String amount="";
         Page(AccessibilityNodeInfo root){window=root.getWindowId();
             AccessibilityWindowInfo w=root.getWindow();
             if(w!=null)w.getBoundsInScreen(bounds);
-            walk(root,0);
-            if(musicFolders && "tv.danmaku.bili".equals(target) &&
-                items.stream().anyMatch(i->"收藏夹".equals(i.label)) &&
-                items.stream().filter(i->"音乐".equals(i.label)).count()==1){
-                for(Item i:items)if("音乐".equals(i.label) && i.ops.contains("tap"))i.label="音乐列表入口";
-            }
+            walk(root,0,0);
             for(Item item:items)if(!safePoint(this,item.bounds.centerX(),item.bounds.centerY()))item.ops.remove("gesture");
         }
-        boolean freeChoice(){
-            int n=items.size();
-            return n>=4 && items.get(n-4).label.equals("无需保温袋") &&
-                items.get(n-3).label.equals("1人份") && items.get(n-2).label.equals("¥") &&
-                items.get(n-1).label.equals("0");
+        // A price in a neighbouring row cannot authorize this control.
+        boolean freeChoice(AccessibilityNodeInfo action,String label){
+            AccessibilityNodeInfo group=action;
+            for(int depth=0;depth<4;depth++){
+                group=group.getParent();
+                if(group==null || group.isScrollable())return false;
+                ArrayDeque<AccessibilityNodeInfo> pending=new ArrayDeque<>();
+                pending.add(group);
+                List<String> labels=new ArrayList<>();
+                int count=0;
+                while(!pending.isEmpty()){
+                    AccessibilityNodeInfo child=pending.remove();
+                    if(++count>32 || child.getWindowId()!=window || !target.equals(str(child.getPackageName()))
+                        || sensitive(child) || child.isEditable() || child.isCheckable())return false;
+                    if(!child.isVisibleToUser())continue;
+                    String text=str(child.getText()),description=str(child.getContentDescription());
+                    if(!text.isEmpty() && !description.isEmpty() && !text.equals(description))return false;
+                    if(!text.isEmpty() || !description.isEmpty())labels.add(text.isEmpty()?description:text);
+                    if(count+pending.size()+child.getChildCount()>32)return false;
+                    for(int i=0;i<child.getChildCount();i++){
+                        AccessibilityNodeInfo node=child.getChild(i);
+                        if(node==null)return false;
+                        pending.add(node);
+                    }
+                }
+                if(OptionEvidence.free(labels,"无需保温袋","1人份",label))return true;
+            }
+            return false;
         }
-        void walk(AccessibilityNodeInfo n,int depth){
-            if(n==null || depth>28 || ++count>500 || blocked || !target.equals(str(n.getPackageName())))return;
+        void walk(AccessibilityNodeInfo n,int depth,int parent){
+            if(n==null || depth>40 || ++count>1500 || blocked || !target.equals(str(n.getPackageName()))){
+                incomplete=true;return;
+            }
+            int container=count;
             String hint=str(n.getHintText()),desc=str(n.getContentDescription()),text=str(n.getText());
             if(n.isVisibleToUser()){
                 if(ORDER.matcher(text+desc).find())order=true;
@@ -702,35 +714,21 @@ public class PhoneActions extends ContextWrapper {
                         }
                         if(checkoutAllowed && reviewTransfer && checkoutLabel(label))item.label=label="去结算";
                         String shopping=shoppingOp(label);
-                        if("freeOption".equals(shopping) && !freeChoice())shopping=null;
+                        if("freeOption".equals(shopping) && !freeChoice(n,label))shopping=null;
                         if(shopping!=null && shoppingButton(n,label)!=null)item.ops.add(shopping);
                         if(dismiss && button(n,label)!=null)item.ops.add("dismiss");
-                        if(folderLink(n) && clickable(n)!=null){
-                            item.label=label.equals("音乐收藏夹")?"音乐列表入口":"个人列表入口";
-                            item.ops.add("tap");
-                        }else if(shopping==null && (adaptive || !nearby || label.matches(READ_NAV)) &&
-                                !label.isEmpty() && !BAD.matcher(text+desc).find() && !(text+desc).matches("[+＋−]")){
+                        if(shopping==null && !dismiss && !label.isEmpty() && LocalNavigation.eligible(n)){
                             if(clickable(n)!=null)item.ops.add("tap");
-                            else if(!n.isScrollable() && label.matches(".{1,18}") && !item.bounds.isEmpty() &&
-                                item.bounds.height()<bounds.height()/4 && label.matches(".*(查看|详情|搜索|查找|更多|外卖|返回|展开|下一页|进入|主页|首页|菜单|分类).*"))item.ops.add("gesture");
+                            else if(adaptive && !n.isClickable() && !n.isScrollable() && !item.bounds.isEmpty() &&
+                                item.bounds.height()<bounds.height()/4 && n.getChildCount()==0 &&
+                                gestureCandidate(n))item.ops.add("gesture");
                         }
                     }
                 }
                 if(!item.label.isEmpty() || !item.ops.isEmpty()){
-                    if(adaptive || items.size()<64)items.add(item);
-                    // A modal sort menu comes after the underlying results in
-                    // traversal order. Preserve its controls within the same cap.
-                    else if(nearby && (LocalNavigation.nearest(item.label) ||
-                            item.label.matches("综合排序|销量最高|评分最高|好评优先|配送最快|速度最快|人均最低"))){
-                        if(++sortControls<=12){
-                            for(int j=62;j>=0;j--){
-                                Item old=items.get(j);
-                                if(old.ops.isEmpty() && !old.label.matches(READ_NAV+"|销量最高|评分最高|好评优先|配送最快|速度最快|人均最低")){
-                                    items.set(j,item);break;
-                                }
-                            }
-                        }
-                    }
+                    item.parent=parent;
+                    if(adaptive && items.size()>=500)incomplete=true;
+                    else if(adaptive || items.size()<64)items.add(item);
                     else if(search && !item.ops.isEmpty())items.set(63,item);
                     else if(reviewTransfer && !item.ops.isEmpty() && (shoppingOp(item.label)!=null ||
                         item.label.matches("选规格|未点必选品|已选规格.*"))){
@@ -738,12 +736,13 @@ public class PhoneActions extends ContextWrapper {
                     }
                 }
             }
-            for(int i=0;i<n.getChildCount() && count<500 && !blocked;i++)walk(n.getChild(i),depth+1);
+            for(int i=0;i<n.getChildCount() && count<1500 && !blocked;i++)walk(n.getChild(i),depth+1,container);
+            if(count>=1500)incomplete=true;
         }
     }
     // A cart change and opening a review page are never generic taps.
     String shoppingOp(String label){
-        if(!available(taskDisplay) || !"com.sankuai.meituan".equals(target))return null;
+        if(!available(taskDisplay) || !MEITUAN.equals(target))return null;
         if(label.equals("关闭选规格"))return "dismissSpec";
         if(freeOption && label.equals("增加，已添加0份"))return "freeOption";
         if(cartAllowed && label.equals("加入购物车"))return "cart";
@@ -782,27 +781,20 @@ public class PhoneActions extends ContextWrapper {
         }
         return null;
     }
-    // Only a standalone Bili folder link. Never relax checks for a save toggle.
-    boolean folderLink(AccessibilityNodeInfo n){
-        if((browse && !musicFolders) || !"tv.danmaku.bili".equals(target) || n.isCheckable()
-            || n.getChildCount()!=0 || !str(n.getHintText()).isEmpty())return false;
-        String text=str(n.getText()),desc=str(n.getContentDescription());
-        return (text.isEmpty() || desc.isEmpty() || text.equals(desc)) &&
-            (text.isEmpty()?desc:text).matches("我的收藏|收藏夹|音乐收藏夹");
+    boolean gestureCandidate(AccessibilityNodeInfo n){
+        // Never reinterpret a rejected parent click as a raw gesture.
+        for(int i=0;i<3 && n!=null;i++,n=n.getParent()){
+            if(!target.equals(str(n.getPackageName())) || n.isClickable() || !LocalNavigation.eligible(n))return false;
+        }
+        return true;
     }
     AccessibilityNodeInfo clickable(AccessibilityNodeInfo n){
-        // Bili may attach the navigation click to the container of a text leaf.
-        AccessibilityNodeInfo folder=n!=null && folderLink(n)?n:null;
         for(int i=0;i<3 && n!=null;i++,n=n.getParent()){
-            if(!target.equals(str(n.getPackageName()))||!n.isEnabled()||!n.isVisibleToUser()||n.isCheckable()||sensitive(n)
-                ||(BAD.matcher(str(n.getText())+str(n.getContentDescription())).find() && !(i==0 && folder!=null)))return null;
+            if(!target.equals(str(n.getPackageName())) || !LocalNavigation.eligible(n))return null;
             if(n.isClickable()){
-                if(folder!=null && i>0 && (i>1 || n.getChildCount()>4 ||
-                    !str(n.getText()).isEmpty() || !str(n.getContentDescription()).isEmpty()))return null;
                 for(int j=0;j<n.getChildCount();j++){
                     AccessibilityNodeInfo child=n.getChild(j);
-                    if(child!=null && !child.equals(folder) && (child.isCheckable() || child.isPassword() || (folder!=null && child.isClickable()) ||
-                        BAD.matcher(str(child.getText())+str(child.getContentDescription())).find()))return null;
+                    if(child==null || (child.isVisibleToUser() && !LocalNavigation.eligible(child)))return null;
                 }
                 return n;
             }
@@ -813,10 +805,8 @@ public class PhoneActions extends ContextWrapper {
     // the wait, never start another read while processing a click or HTTP reply.
     volatile boolean browse;
     NavigationTrail trail;
-    boolean freshEntry,adaptiveReplay,musicFolders,freshMusic,nearby,reopenNearby,nearbyVerified;
-    LocalNavigation local;
-    boolean directSearch,adaptive;
-    static final String READ_NAV="搜索入口|搜索|查找|综合|视频|推荐|首页|外卖|美食|附近|综合排序|距离最近|距离优先|由近到远|从近到远|发现|笔记|热门|返回|返回上一页|返回 按钮";
+    boolean freshEntry,adaptive;
+
     boolean waiting;
     long earliest;
     long scheduled;
@@ -899,11 +889,19 @@ public class PhoneActions extends ContextWrapper {
         if(reviewTransfer && cartAllowed && page.hasCart)
             for(Item item:page.items)item.ops.remove("cart");
         if(frame!=null){capture(page,null,true);return;}
-        if(trail!=null && !adaptiveReplay && !directSearch && !skipped && trail.advance(this,page))return;
-        if((!adaptive || adaptiveReplay) && local.advance(this,page))return;
-        if(!adaptive && nearby && step==0 && local.awaitResults(page)){
-            later(180);return;
+        if(trail!=null && !skipped && driver.enhanced && connected()){
+            String token=id;
+            int expected=step;
+            DeviceDriver.owner(pageHost,taskDisplay,target,handler,status->{
+                if(!token.equals(id) || expected!=step)return;
+                try{
+                    if(status!=1){trail=null;later(320);return;}
+                    if(!trail.advance(this,page))post(page,null,false);
+                }catch(Exception e){trail=null;later(320);}
+            });
+            return;
         }
+        if(trail!=null && !skipped && !driver.enhanced && trail.advance(this,page))return;
         post(page,null,false);
     }
     void post(Page page,String image,boolean verified)throws Exception{
@@ -922,6 +920,9 @@ public class PhoneActions extends ContextWrapper {
             JSONObject row=item.json();
             Rect b=new Rect(item.bounds);
             if(adaptive && b.intersect(window)){
+                row.put("parent",item.parent).put("role",item.node.isEditable()?"editor":
+                    item.node.isScrollable()?"list":item.node.isCheckable()?"toggle":
+                    item.node.isClickable()?"button":"text");
                 b.offset(-window.left,-window.top);
                 int w=window.width(),h=window.height();
                 row.put("box",new JSONArray().put(100*b.left/w).put(100*b.top/h)
@@ -938,14 +939,15 @@ public class PhoneActions extends ContextWrapper {
         }
         boolean transfer=wechat!=null;
         JSONObject envelope=transfer?new JSONObject().put("id",id).put("stage",wechat.stage).put("direct",true).put("focused",wechat.focused).put("exactDraft",wechat.exactDraft(this)).put("image",image):
-            new JSONObject().put("id",id).put("step",step).put("skipped",skipped).put("nodes",nodes).put("directSearch",directSearch)
-            .put("truncated",page.count>=500).put("nativePath",local.take()).put("failedEntry",local.failed())
+            new JSONObject().put("id",id).put("step",step).put("skipped",skipped).put("nodes",nodes)
+            .put("truncated",page.incomplete)
+            .put("driver",driver.diagnose(page.window,taskDisplay,connected()))
             .put("habitLabels",food.habits==null?null:food.habits.hints(target,lastNavigation))
             .put("visual",!treeOnly && !checkingOrder && canSee(page)).put("image",image).put("verified",verified);
         if(trail!=null && !transfer)trail.attach(envelope,page);
         String body=envelope.toString();
-        Request req=new Request.Builder().url(Endpoint.URL.replace("ws://","http://").replace("/call",transfer?"/transfer-test":"/step"))
-            .header("X-Companion-Client","android").post(RequestBody.create(MediaType.parse("application/json"),body)).build();
+        Request req=new Request.Builder().url(Endpoint.URL.replace("wss://","https://").replace("ws://","http://").replace("/call",transfer?"/transfer-test":"/step"))
+            .header("X-Companion-Client","android").header("X-Companion-History",History.clientKey(this)).post(RequestBody.create(MediaType.parse("application/json"),body)).build();
         request=http.newCall(req);
         request.enqueue(new Callback(){
             public void onFailure(okhttp3.Call call,java.io.IOException e){handler.post(()->{if(request==call)interruptTask("网络有点不稳定，没能确认结果。");});}
@@ -968,7 +970,7 @@ public class PhoneActions extends ContextWrapper {
                                 if(op.equals("wait") || op.isEmpty()){later(500);return;}
                                 capture(page,action,false);return;
                             }
-                            if(!transfer)apply(page,action);
+                            if(!transfer)dispatch(page,action);
                         }catch(Exception e){deliver("页面已变化，请接手。");}
                     });
                 }catch(Exception e){onFailure(call,null);}
@@ -979,7 +981,7 @@ public class PhoneActions extends ContextWrapper {
     int[] frame;
     int checks;
     boolean canSee(Page p){
-        return Build.VERSION.SDK_INT>=34 && !p.privateData && !p.order && !p.blocked && p.count<500 &&
+        return Build.VERSION.SDK_INT>=34 && !p.privateData && !p.order && !p.blocked && !p.incomplete &&
             !p.bounds.isEmpty() && !target.equals("com.android.settings");
     }
     boolean safePoint(Page p,int x,int y){
@@ -1001,17 +1003,41 @@ public class PhoneActions extends ContextWrapper {
             }
             deliver("无法确认触点安全，已停止。");return;
         }
+        dispatchStroke(x,y,scroll?p.bounds.top+p.bounds.height()/3:y);
+    }
+    // A scrollable node may reject ACTION_SCROLL even though it accepts
+    // touch. Restrict the entire stroke to a safe vertical lane on that node.
+    boolean swipe(Page page,Item item,boolean backward){
+        if(!adaptive || !browse || !driver.enhanced || wechat!=null ||
+           taskDisplay.getDisplayId()<=0 || !item.node.isScrollable() ||
+           page.incomplete || !canSee(page) || !unlocked())return false;
+        Rect bounds=new Rect(item.bounds);
+        if(!bounds.intersect(page.bounds) || bounds.height()<page.bounds.height()/4 ||
+           bounds.width()<page.bounds.width()/3)return false;
+        int top=bounds.top+bounds.height()/4,bottom=bounds.bottom-bounds.height()/4;
+        for(int x:new int[]{bounds.centerX(),bounds.left+bounds.width()/3,bounds.right-bounds.width()/3}){
+            if(!safePoint(page,x,top) || !safePoint(page,x,bottom))continue;
+            boolean safe=true;
+            for(Rect b:page.forbidden)if(b.left<=x && x<b.right && b.top<=bottom && b.bottom>top){safe=false;break;}
+            if(!safe)continue;
+            dispatchStroke(x,backward?top:bottom,backward?bottom:top);
+            return true;
+        }
+        return false;
+    }
+    void dispatchStroke(int x,int y,int endY){
         String token=id;
-        android.graphics.Path path=new android.graphics.Path();
-        path.moveTo(x,y);
-        if(scroll)path.lineTo(x,p.bounds.top+p.bounds.height()/3);
-        GestureDescription g=new GestureDescription.Builder().setDisplayId(taskDisplay.getDisplayId())
-            .addStroke(new GestureDescription.StrokeDescription(path,0,scroll?460:70)).build();
+        boolean scroll=y!=endY;
+        GestureDescription g=DeviceDriver.stroke(taskDisplay,x,y,endY);
         if(!food.dispatchGesture(g,new GestureResultCallback(){
             public void onCompleted(GestureDescription g){
-                if(token.equals(id)){step++;skipped=false;later(scroll?(wechat!=null?950:1550):wechat!=null?wechat.afterGesture():800);}
+                if(token.equals(id)){driver.record("gesture","accepted");step++;skipped=false;later(scroll?(wechat!=null?950:1550):wechat!=null?wechat.afterGesture():800);}
             }
-            public void onCancelled(GestureDescription g){if(token.equals(id))finish("独立屏点击被取消。");}
+            public void onCancelled(GestureDescription g){if(!token.equals(id))return;
+                if(adaptive && browse && wechat==null){
+                    driver.record("gesture","cancelled");frame=null;changed("gesture");return;
+                }
+                finish("独立屏点击被取消。");}
         },handler))deliver("独立屏无法执行手势。");
     }
     // A window ID is mandatory. Never substitute the active or default display.
@@ -1089,7 +1115,7 @@ public class PhoneActions extends ContextWrapper {
                     }
                     if(upload){
                         frame=f.pixels;
-                        post(p,f.jpeg,false);
+                        post(fresh,f.jpeg,false);
                     }else if(verify){
                         if(f.matches(frame,-1,-1)){
                             if(adaptive){frame=null;post(fresh,null,false);}
@@ -1132,6 +1158,24 @@ public class PhoneActions extends ContextWrapper {
         if(SystemClock.elapsedRealtime()>=until){deliver("页面一直在变，我没能确认结果。");return;}
         skipped=true;step++;
         later(480);
+    }
+    void dispatch(Page page,JSONObject action)throws Exception{
+        if(!adaptive || !driver.enhanced || taskDisplay==null || taskDisplay.getDisplayId()<=0 ||
+            action.optString("op").matches("pause|wait|stop")){
+            apply(page,action);return;
+        }
+        if(!connected()){interruptTask("独立屏连接已断开。");return;}
+        String token=id;
+        int expected=step;
+        DeviceDriver.owner(pageHost,taskDisplay,target,handler,status->{
+            if(!token.equals(id) || expected!=step)return;
+            if(status!=1){
+                driver.record("workspace",status<0?"timeout":"mismatch");
+                if(status<0){interruptTask("独立屏服务未响应，请检查版本。");return;}
+                frame=null;changed("owner");return;
+            }
+            try{apply(page,action);}catch(Exception e){deliver("无法确认执行结果，已暂停。");}
+        });
     }
     void apply(Page page,JSONObject a)throws Exception{
         String op=a.getString("op");
@@ -1180,9 +1224,7 @@ public class PhoneActions extends ContextWrapper {
         }
         if(item==null){changed(op);return;}
         if(op.equals("done")){verified(a.getString("summary"));return;}
-        boolean musicLink=musicFolders && "tv.danmaku.bili".equals(target) && op.equals("tap")
-            && item.label.matches("我的|个人列表入口|音乐列表入口");
-        if(browse && op.matches("tap|gesture") && ((directSearch && !adaptive) || (!musicLink && !item.navigation() && !item.label.matches(READ_NAV)))){
+        if((browse || adaptive) && op.matches("tap|gesture") && (!"navigate".equals(a.optString("effect")) || !LocalNavigation.eligible(item.node))){
             finish("只读查询跳过了不确定的入口。");return;
         }
         if(!item.ops.contains(op)){finish("请在手机上确认下一步。");return;}
@@ -1190,7 +1232,7 @@ public class PhoneActions extends ContextWrapper {
         switch(op){
             case "dismiss":
                 AccessibilityNodeInfo closeButton=button(item.node,item.label);
-                ok=closeButton!=null && closeButton.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                ok=driver.perform(closeButton,"tap",null);
                 break;
             case "dismissSpec":
             case "freeOption":
@@ -1203,34 +1245,28 @@ public class PhoneActions extends ContextWrapper {
                 if(op.equals("freeOption"))freeOption=false;
                 else if(op.equals("cart"))cartAllowed=false;
                 else if(op.equals("checkout")){checkoutAllowed=false;checkingOrder=true;}
-                if(!control.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
+                if(!driver.perform(control,"tap",null)){
                     deliver("这次点击未能确认，已停止，避免重复操作。");return;
                 }
                 ok=true;break;
             case "tap":
                 AccessibilityNodeInfo button=clickable(item.node);
                 if(button==null){changed(op);return;}
-                if(folderLink(button)){
-                    if(!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)){changed(op);return;}
-                    ok=true;break;
-                }
-                if(button.performAction(AccessibilityNodeInfo.ACTION_CLICK)){lastNavigation=Habits.label(item.label);ok=true;break;}
+                if(driver.perform(button,"tap",null)){lastNavigation=Habits.label(item.label);ok=true;break;}
+                if(browse || adaptive){changed(op);return;}
             case "gesture":
                 gesture(now,item.bounds.centerX(),item.bounds.centerY());return;
-            case "scrollBack":ok=item.node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);break;
-            case "scroll":ok=item.node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);break;
-            case "type":
-                String value=a.getString("text");
-                Bundle args=new Bundle();
-                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);
-                ok=item.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args);if(ok)typed=value;break;
-            case "search":
-                ok=item.node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());break;
+            case "scrollBack":case "scroll":case "search":case "type":
+                String value=op.equals("type")?a.getString("text"):null;
+                ok=driver.perform(item.node,op,value);
+                if(ok && value!=null)typed=value;
+                if(!ok && (op.equals("scroll") || op.equals("scrollBack")) && swipe(now,item,op.equals("scrollBack")))return;
+                break;
         }
         if(!ok){changed(op);return;}
         if(trail!=null && (op.equals("tap") || op.equals("scroll") || op.equals("scrollBack") || op.equals("dismiss")))
             trail.navigated();
-        if((!adaptive || adaptiveReplay) && browse && op.equals("tap"))local.remoteTap(this,now,item.label);
+
         skipped=false;
         step++;
         // Text change events may arrive before the next wait is installed.

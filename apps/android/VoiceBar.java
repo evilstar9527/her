@@ -74,7 +74,7 @@ final class VoiceBar extends LinearLayout {
         b.setPadding(dp(inset),dp(inset),dp(inset),dp(inset));
         b.setScaleType(ImageView.ScaleType.FIT_CENTER);
         b.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
-            surface(resource==R.drawable.mic?0xffffac94:0xff382e37,24),surface(Color.WHITE,24)));
+            surface(resource==R.drawable.mic?0xffffb69b:0xff851638,24),surface(Color.WHITE,24)));
         return b;
     }
     VoiceBar(Context context){
@@ -83,7 +83,7 @@ final class VoiceBar extends LinearLayout {
         GradientDrawable shell=surface(0xfa1e1b24,34);
         shell.setStroke(dp(1),0x29ffffff);
         setBackground(shell);setPadding(dp(9),dp(8),dp(9),dp(8));
-        logo=icon(R.drawable.companion,"打开 her 通话",5);
+        logo=icon(R.drawable.warm_window,"打开 her 通话",0);
         logo.setOnClickListener(v->getContext().startActivity(new Intent(getContext(),Talk.class)
             .setAction("org.example.companion.EXPAND").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
         addView(logo,dp(48),dp(48));

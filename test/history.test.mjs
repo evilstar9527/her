@@ -170,3 +170,36 @@ test('语音草稿仅接收配对设备音频，不自动派发任务',async()=>
   assert.equal(await post('a',99),200)
   assert.equal(calls,1)
 })
+test('paired board search can include chat and filters secrets',async()=>{
+  const memory=conversation({dir:dir()})
+  memory.saveVoice('v','小猫的名字叫阿栗','记住了',Date.now()-50,Date.now())
+  const rows=await memory.localRecall('阿栗',true)
+  assert.ok(rows.some(x=>x.group==='对话'&&x.text.includes('阿栗')))
+  assert.deepEqual(await memory.localRecall('Bearer '+'a'.repeat(60),true),[])
+})
+
+test('new session only accepts a registered route from the paired Android device; lookup never executes',async()=>{
+  const root=dir(),headers={'x-companion-client':'android','x-companion-history':'f'.repeat(64),'x-her-protocol':'2','content-type':'application/json'}
+  const target={device:'mac',area:'personal',engine:'codex'}
+  const input={...target,text:' first ',key:'abcdabcdabcdabcd'}
+  const calls=[]
+  const memory={nodes:{status:()=>[{role:'mac',routes:[target],online:true}]},
+    history:()=>({}),startSession:r=>{calls.push(r);return r.lookup?{code:404}:{id:'work:12'}}}
+  async function request(fields={},h={},pair=false){
+    const req={headers:{...headers,...h},method:pair?'GET':'POST',url:pair?'/history?day=2026-12-20':'/tasks/new',
+      async *[Symbol.asyncIterator](){yield Buffer.from(JSON.stringify({...input,...fields}))}}
+    let status,data
+    await serveHistory(req,{setHeader(){},writeHead(code){status=code;return this},end(b){data=JSON.parse(b)}},memory,root)
+    return {status,data}
+  }
+  assert.equal((await request()).status,403)
+  await request({}, {},true)
+  assert.equal((await request({}, {'x-companion-history':'1'.repeat(64)})).status,403)
+  for(const field of [{area:'/tmp'},{device:'ubuntu'},{engine:'claude'},{text:''},{key:'short'}])
+    assert.ok([409,422].includes((await request(field)).status))
+  assert.equal(calls.length,0)
+  assert.deepEqual(await request({cwd:'/tmp',resume:'other'}),{status:200,data:{id:'work:12'}})
+  assert.deepEqual(calls[0],{target,text:'first',key:input.key,offline:false,lookup:false})
+  assert.equal((await request({}, {'x-her-lookup':'1'})).status,404)
+  assert.equal(calls[1].lookup,true)
+})

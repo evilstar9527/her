@@ -25,6 +25,15 @@ export function cropBox(w, h, a = config.companion.avatar) {
 }
 
 export async function makeAvatar(src, out, a = config.companion.avatar) {
+  if(process.platform!=='darwin'){
+    const {stdout}=await run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','json',src],{timeout:10000})
+    const {width,height}=JSON.parse(stdout).streams[0]
+    const {size,top,left}=cropBox(width,height,a)
+    const px=Number(a.px)||256
+    fs.mkdirSync(path.dirname(out),{recursive:true})
+    await run(config.companion.voice.ffmpeg,['-nostdin','-v','error','-y','-i',src,'-frames:v','1','-vf',`crop=${size}:${size}:${left}:${top},scale=${px}:${px}`,out],{timeout:30000})
+    return out
+  }
   const { stdout } = await run(SIPS, ['-g', 'pixelWidth', '-g', 'pixelHeight', src], { timeout: 30000 })
   const w = Number(stdout.match(/pixelWidth:\s*(\d+)/)?.[1])
   const h = Number(stdout.match(/pixelHeight:\s*(\d+)/)?.[1])

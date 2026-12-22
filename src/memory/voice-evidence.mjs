@@ -19,10 +19,10 @@ export function voiceProjection(dir,calendar=false){
     const edit=edits?.[t.id]
     if(edit && edit.at===t.at && typeof edit.name==='string' && edit.name.trim() &&
         edit.name.length<=40 && !containsSecret(edit.name) && !edit.name.includes(MASK)){
-      if(edit.role==='user')return {...t,user:edit.name+'。',uncertainName:false}
+      if(edit.role==='user')return {...t,verifiedName:edit.name,user:edit.name+'。',uncertainName:false}
       if(edit.role==='reply' && t.reply){
         const note='【这次测试的名字已由用户更正为'+edit.name+'】'
-        return {...t,reply:calendar?t.reply+' '+note:note}
+        return {...t,verifiedName:edit.name,reply:calendar?t.reply+' '+note:note}
       }
     }
     if(!t.uncertainName)return t

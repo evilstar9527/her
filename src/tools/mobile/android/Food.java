@@ -23,6 +23,25 @@ public final class Food extends AccessibilityService {
     volatile Habits habits;
     int note=100;
     boolean bound;
+    int bindFailures;
+    final Runnable reconnect=()->{
+        if(active!=this||link.service!=null)return;
+        if(bound){
+            try{unbindService(link);}catch(IllegalArgumentException ignored){}
+            bound=false;
+        }
+        bindActions();
+    };
+    void bindActions(){
+        if(bound||active!=this)return;
+        try{bound=bindService(new Intent(this,ActionLink.class),link,BIND_AUTO_CREATE);}
+        catch(RuntimeException ignored){bound=false;}
+        if(!bound)retryBinding();
+    }
+    void retryBinding(){
+        main.removeCallbacks(reconnect);
+        if(active==this)main.postDelayed(reconnect,Math.min(60000,2000L<<Math.min(bindFailures++,5)));
+    }
     String selfCheck;
     final Runnable finishCheck=()->{
         if(selfCheck==null)return;
@@ -48,10 +67,11 @@ public final class Food extends AccessibilityService {
         main.postDelayed(sample,10000);
         habits=new Habits(this);
         refresh();
-        if(!bound)bound=bindService(new Intent(this,ActionLink.class),link,BIND_AUTO_CREATE);
+        bindActions();
     }
     @Override public void onDestroy(){
         main.removeCallbacks(sample);
+        main.removeCallbacks(reconnect);
         active=null;
         onInterrupt();
         for(PhoneActions a:pages.values())a.thread.quitSafely();
@@ -97,14 +117,13 @@ public final class Food extends AccessibilityService {
         }
         boolean browsing=pages.values().stream().anyMatch(a->a.id!=null && a.browse);
         packages.addAll(Habits.APPS);
-        packages.add("com.xingin.xhs");
         AccessibilityServiceInfo info=getServiceInfo();
         if(info!=null){
             info.eventTypes|=AccessibilityEvent.TYPE_VIEW_CLICKED;
             int content=AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED|AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED;
             if(browsing)info.eventTypes|=content;
             else info.eventTypes&=~content;
-            if(pages.values().stream().anyMatch(a->a.id!=null && WeChat.PKG.equals(a.target)))
+            if(pages.values().stream().anyMatch(a->a.id!=null && a.wechat!=null))
                 info.flags|=AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
             else info.flags&=~AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
             info.packageNames=packages.toArray(new String[0]);

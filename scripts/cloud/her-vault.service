@@ -1,0 +1,15 @@
+[Unit]
+Description=Her encrypted SQLite and configuration snapshot
+[Service]
+Type=oneshot
+User=her
+Group=her
+UMask=0077
+Environment=HOME=/srv/her
+ExecStart=/usr/bin/python3 -I /srv/her/.her/vault/vault.py cloud
+Nice=15
+TimeoutStartSec=180
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/her/.her/vault /srv/her/.her/storage
+PrivateTmp=yes

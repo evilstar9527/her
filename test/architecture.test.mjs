@@ -96,7 +96,7 @@ test('旧记录补齐任务号，过期或未知检查点不能恢复命令',()=
 
 test('领域模块不能反向引入交互入口或依赖旧目录，旧入口不得重新出现',async()=>{
   const src=fileURLToPath(new URL('../src',import.meta.url))
-  for(const folder of ['core','mind','memory','life','tasks','tools','infrastructure']){
+  for(const folder of ['core','conversation','execution','devices','shared','mind','memory','life','tasks','tools','infrastructure']){
     for(const f of readdirSync(join(src,folder),{recursive:true}).filter(x=>x.endsWith('.mjs'))){
       const path=join(src,folder,f)
       for(const [,spec] of readFileSync(path,'utf8').matchAll(/(?:from\s*|import\s*\(?\s*)['"](\.[^'"]+\.mjs)['"]/g)){
@@ -109,7 +109,7 @@ test('领域模块不能反向引入交互入口或依赖旧目录，旧入口�
   for(const old of ['private','../voice','../mobile-opration','deepseek.mjs','tasks/review.mjs','tasks/text.mjs'])
     assert.equal(existsSync(join(src,old)),false,old)
   assert.deepEqual(readdirSync(src).filter(name=>!name.startsWith('.')).sort(),
-    ['channels','cli.mjs','core','infrastructure','life','memory','mind','tasks','tools'])
+    ['channels','cli.mjs','conversation','core','devices','execution','infrastructure','life','memory','mind','shared','tasks','tools'])
 })
 
 test('外部回执按扫描顺序隔离，迟到的旧状态和会话标题不进入对话',async()=>{
@@ -180,4 +180,14 @@ test('模型请求保持各自的服务地址、参数和超时，不跨服务�
   let attempts=0
   assert.equal(await decisionAnswers(state,questions,{key:'test',cfg,fetchFn:async()=>{attempts++;return {ok:false}}}),null)
   assert.equal(attempts,1)
+})
+
+test('共享页面决策与经验模块不依赖具体应用名称或包名',()=>{
+  const base=new URL('../src/tools/mobile/',import.meta.url)
+  for(const file of ['agent.mjs','screen.mjs','navigation.mjs','routines.mjs','routes.mjs','runtime.mjs',
+      'skills.mjs','experience.mjs','updates.mjs','directory.mjs','android/LocalNavigation.java',
+      'android/NavigationTrail.java','android/RouteMemory.java']){
+    const code=readFileSync(new URL(file,base),'utf8')
+    assert.doesNotMatch(code,/美团|哔哩哔哩|B站|小红书|微信|com\.sankuai|tv\.danmaku|com\.xingin|com\.tencent\.mm/i,file)
+  }
 })

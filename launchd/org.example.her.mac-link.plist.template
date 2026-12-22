@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.example.her.mac-link</string>
+  <key>ProgramArguments</key><array><string>@NODE@</string><string>@HOME@/.her/mac-link/mac-link.mjs</string></array>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>StandardErrorPath</key><string>@HOME@/.her/mac-link/ssh.log</string>
+</dict>
+</plist>

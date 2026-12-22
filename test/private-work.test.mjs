@@ -363,3 +363,104 @@ test('长期计划使用既有工作队列，不主动推送，不重放或发�
   assert.equal(f.notices.length,0)
   assert.equal(f.out.length,0)
 })
+
+test('paired session chooses exact engine and device, persists across restart, never posts a work card',async()=>{
+  for(const target of [{device:'mac',area:'alpha',engine:'codex'},{device:'mac-mini',area:'alpha',engine:'claude'},{device:'mac',area:'personal',engine:'claude'}]){
+    const f=fixture()
+    const run=opts=>{
+      f.calls.push(opts)
+      return {promise:Promise.resolve({sawInit:true,sessionId:'test',codexThreadId:'test',exitCode:0,elapsedMs:10,result:{text:'OK',isError:false}})}
+    }
+    Object.assign(f.d,{attachRemote:()=>{},routeFn:()=>{throw Error('unexpected routing')},fallbackFn:run})
+    const body={key:'app-new-0000000001',text:'查看工程结构',target}
+    assert.equal((await f.bridge.startSession({...body,lookup:true})).code,404)
+    assert.equal((await f.bridge.startSession({...body,offline:true})).code,503)
+    assert.equal((await f.bridge.startSession({...body,text:'发消息给同事检查公司机密项目'})).code,422)
+    assert.deepEqual(await f.bridge.startSession(body),{id:'work:1'})
+    await f.d.idle()
+    assert.equal(f.calls.length,1)
+    assert.equal(f.calls[0].device,target.device)
+    assert.equal(f.calls[0].area,target.area)
+    assert.equal(f.d.thread('companion-work-1').route,target.engine==='codex'?'codex':'ubuntu')
+    assert.equal(f.out.length,0)
+    const daemon=f.start()
+    Object.assign(daemon,{attachRemote:()=>{},fallbackFn:run,routeFn:()=>{throw Error('unexpected routing')}})
+    assert.deepEqual(daemon.thread('companion-work-1').sessionTarget,target)
+    assert.deepEqual(await f.bridge.startSession({...body,offline:true}),{id:'work:1'})
+    assert.equal(f.calls.length,1)
+    const resume=f.bridge.control({kind:'resume',id:1,fromDetail:true,text:'再检查一次'},'next')
+    assert.ok(resume.approve())
+    await daemon.idle()
+    assert.equal(f.calls.length,2)
+    assert.equal(f.calls[1].device,target.device)
+    assert.equal(f.calls[1].area,target.area)
+    assert.equal(daemon.thread('companion-work-1').route,target.engine==='codex'?'codex':'ubuntu')
+    assert.equal(f.out.length,0)
+  }
+})
+
+test('直接工作话题完成后也验收，重复恢复不会重跑',async()=>{
+  const results=[],reviews=[]
+  const f=fixture(undefined,{settle:(_,id,status)=>results.push(status)},async req=>{
+    reviews.push(req)
+    return {match:'exact',status:'completed'}
+  })
+  const job={threadKey:'direct-test',messageId:'direct',text:'检查构建'}
+  f.bridge.track(job)
+  const cur={job,startedAt:Date.now()}
+  f.bridge.onBeforeRun(cur)
+  f.bridge.onRunEnd(cur,{exitCode:0,result:{text:'结论：构建通过'}})
+  await Promise.all(f.bridge.inflight())
+  f.start()
+  assert.equal(reviews.length,1)
+  assert.equal(reviews[0].brief,'构建通过')
+  assert.equal(results.at(-1),'completed')
+  assert.equal(f.calls.length,0)
+})
+
+test('手机 Claude 新会话在原进程就绪后可追加，旧轮次、重复提交和未确认回执不误报',async()=>{
+  const f=fixture(),calls=[]
+  const ready=Promise.withResolvers(),done=Promise.withResolvers()
+  let turn
+  Object.assign(f.d,{attachRemote:()=>{},runFn:opts=>{
+    assert.equal(opts.phoneClaude,true)
+    ready.resolve()
+    return {get inputTurn(){return turn},promise:done.promise,
+      input:r=>{calls.push(r);return calls.length===1?{ok:true}:{unknown:true}},
+      stop:reason=>done.resolve({stopReason:reason,sawInit:true,sessionId:'test',elapsedMs:1})}
+  }})
+  await f.bridge.startSession({key:'app-live-0000000001',text:'检查延迟',target:{device:'mac',area:'personal',engine:'claude'}})
+  await ready.promise
+  const data=()=>({task:{id:'work:1'},runs:f.bridge.detail('work:1'),...f.bridge.options('work:1')})
+  assert.deepEqual(data().actions,['pause'])
+  turn='a'
+  const first=data()
+  assert.ok(first.actions.includes('add'))
+  assert.match(await f.bridge.change(first,'add','补充昨天的数据','one'),/已接收/)
+  assert.match(await f.bridge.change(data(),'add','补充昨天的数据','one'),/未修改/)
+  const old=data()
+  turn='b'
+  assert.match(await f.bridge.change(old,'redirect','看看今天','two'),/未修改/)
+  assert.match(await f.bridge.change(data(),'redirect','看看今天','two'),/未核实/)
+  assert.deepEqual(calls.map(x=>[x.turn,x.op]),[['a','add'],['b','redirect']])
+  f.bridge.change(data(),'pause','停止','three')
+  await f.d.idle()
+})
+
+test('简短执行结果不依赖固定标题，验收服务恢复后仅重验',async()=>{
+  let runs=0,checks=0
+  const states=[]
+  const f=fixture(undefined,{settle:(_kind,id,status)=>states.push(status)},async input=>{
+    assert.equal(input.brief,'已核对延迟正常')
+    return ++checks===3?'completed':'unverified'
+  })
+  f.d.runFn=()=>{runs++;return {promise:Promise.resolve({exitCode:0,sawInit:true,sessionId:'test',result:{text:'已核对延迟正常'}})}}
+  await f.bridge.voiceSubmit('recheck153','查延迟',null,null,false,null,['personal'],'查看延迟')
+  await f.d.idle()
+  await Promise.all(f.bridge.inflight())
+  for(const elapsed of [31000,121000]){f.advance(elapsed);f.start();await Promise.all(f.bridge.inflight())}
+  assert.equal(checks,3)
+  assert.equal(states.at(-1),'completed')
+  assert.equal(runs,1)
+  assert.equal(f.calls.length,0)
+})

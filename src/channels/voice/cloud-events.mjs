@@ -49,7 +49,7 @@ export function bindCloud({cloud,call,wechat,record,interrupt,jobs,phone,schedul
           const parts = call.turn?.holding || (call.turn?.stopped && !call.turn.started) ? call.turn.parts : new Map()
           parts.set(e.item_id,null)
           call.turn = { seq: ++call.seq, id: e.item_id, key:randomUUID(), at:parts.size>1?call.turn.at:Date.now(), taskRevision:parts.size>1?call.turn.taskRevision:memory.taskRevision?.(), parts }
-          if (call.duplex) watchdog(call.turn,45000)
+          if (call.duplex) watchdog(call.turn,12000)
           phone.send('clear')
           if(cutAt!=null)record('clearSent',performance.now()-cutAt)
           break
@@ -66,10 +66,17 @@ export function bindCloud({cloud,call,wechat,record,interrupt,jobs,phone,schedul
           }
           break
         case 'conversation.item.input_audio_transcription.delta': {
-          // One speculative read-only decision per utterance. Never act on a partial.
+          // Partial recognition can only warm a read-only decision.
           const text=e.transcript
-          if(agent?.prepare && call.duplex && call.turn?.id===e.item_id && !call.turn.started && call.turn.parts.size===1)
+          if(call.duplex && call.turn && call.turn.id===e.item_id && !call.turn.started &&
+              !call.turn.finalAt && text && call.turn.lastHypothesis!==text){
+            call.turn.lastHypothesis=text
+            watchdog(call.turn,8000)
+          }
+          if(agent?.prepare && call.duplex && call.turn?.id===e.item_id && !call.turn.started && call.turn.parts.size===1 && call.turn.partialText!==text){
             call.turn.partialText=text
+            call.turn.partialAt=Date.now()
+          }
           if (!agent && call.duplex && call.turn?.id===e.item_id && !call.turn.started && !call.turn.early &&
               typeof text==='string' && text.length<=500 && /[。！？?!]$/.test(text) &&
               !containsSecret(text) && privateOnly(text) && !call.muted && !call.listening) {
@@ -91,6 +98,11 @@ export function bindCloud({cloud,call,wechat,record,interrupt,jobs,phone,schedul
             t.user = segments.every(s=>s.trim()) ? segments.map((s,i)=>
               !agent && call.duplex && i<segments.length-1 ? s.replace(/[。.!！]+$/,'，') : s).join('') : ''
             t.finalAt=Date.now()
+            if(t.preparedText){
+              record('draftAge',t.finalAt-t.prefetchAt)
+              record('draftLength',t.preparedText.length)
+              record('finalLength',t.user.length)
+            }
             if (!compactSpeech(t.user)) record('empty')
             else {
               watchdog(t,think?36000:18000)

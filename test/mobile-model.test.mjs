@@ -45,16 +45,16 @@ test('auth failure and missing credentials never retry',async()=>{
   assert.equal(calls.length,1)
   await assert.rejects(mobileModel()('step',{}),/unavailable/)
 })
-test('local shortcut bypasses inference and fabricated node cannot execute',async()=>{
-  const {ask,calls}=fixture('{"op":"tap","id":999}')
+test('search navigation uses model selection and fabricated node cannot execute',async()=>{
+  const {ask,calls}=fixture('{"op":"tap","id":0}','{"op":"tap","id":999}')
   const s=screens(ask)
   const {id}=s.start({app:'阅读',goal:'搜月亮',query:'月亮',readOnly:true})
   const nodes=[{label:'搜索入口',ops:['tap']}]
   assert.equal((await s.next({id,step:0,nodes})).op,'tap')
-  assert.equal(calls.length,0)
+  assert.equal(calls.length,1)
   const b=s.start({app:'阅读',goal:'去我的书架'})
   assert.equal((await s.next({id:b.id,step:0,nodes})).op,'stop')
-  assert.equal(calls.length,1)
+  assert.equal(calls.length,2)
   s.cancel()
 })
 

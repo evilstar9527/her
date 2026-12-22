@@ -1,15 +1,17 @@
-import {workOutcome} from '../../tasks/store.mjs'
+import {workReceipt} from '../../tasks/lifecycle.mjs'
 import {feishuTransport} from '../../tasks/feishu.mjs'
 import {workRecord} from '../../tasks/history.mjs'
-import {projects,projectMatch} from '../../tasks/projects.mjs'
-import {matches} from '../../tasks/sessions.mjs'
-import {outbound,conclusion} from './policy.mjs'
+import {projects} from '../../tasks/projects.mjs'
+import {workViews} from './views.mjs'
+import {outbound,conclusion,reviewBrief} from './policy.mjs'
 import {groupDirectory} from '../feishu/groups.mjs'
+import {reviewedStatus} from '../../tasks/goals.mjs'
 import {reviewWork} from '../../mind/evaluator.mjs'
 import { progress as steps } from '../../tasks/progress.mjs'
 // App 派单按本地任务 ID 建话题，飞书消息 ID 只用于同步和关联回复。
 // 个人机器人只收固定状态，绝不转发模型输出、异常、标题、工具调用或附件。
 import { createHash } from 'node:crypto'
+import {queueMessageId} from '../../tasks/session-adapter/flight.mjs'
 import { conversationIntent } from '../../mind/intent.mjs'
 import { taskRequest } from '../../mind/task-intent.mjs'
 import { taskFocus, naturalTask } from './task-focus.mjs'
@@ -33,7 +35,7 @@ const line = x => '工作 #' + (x.root??x.id) + (x.root && x.root!==x.id?' · �
 const help = '发“工作：具体任务”或“/work 具体任务”。用“工作进度”查看状态，可以直接说“刚才那个先停一下”或“换个方向查”。详情只在工作飞书。'
 
 function stepCounts(p){
-  if(p)return {ok:p.ok,failed:p.failed,pending:p.pending?.size??0,last:p.last,error:p.error}
+  if(p)return {ok:p.ok,failed:p.failed,pending:p.pending?.size??0,last:p.last,error:p.error,...(p.outcomes?{outcomes:p.outcomes}:{})}
 }
 export function workBridge(d, notify, enabled = true, groups=groupDirectory({clock:d.now}),transport=feishuTransport(),results,agent,judge=reviewWork) {
   async function resolveGroup(text,scope,intent,signal,selection) {
@@ -95,10 +97,11 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
   }
   function describe(x) {
     const cur=runner(x)
-    const host=cur?.route==='ubuntu'?'Ubuntu':cur?.route==='codex'?'Mac':''
+    const host=cur?.host||(cur?.route==='ubuntu'?'Ubuntu':cur?.route==='codex'?'Mac':'')
     const acceptance=({reviewing:'验收中',unverified:'结果待核实',partial:'仅部分完成',failed:'验收未通过',completed:'结果已核实'})[x.acceptance]
-    if (!cur || !active(x)) return [line(x),acceptance,x.steps].filter(Boolean).join(' · ')
+    if (!cur || !active(x)) return [line(x),acceptance,x.reviewReason,x.steps].filter(Boolean).join(' · ')
     const phase=cur.stopReason ? '正在停止' : cur.finished ? '正在投递' : cur.groupPhase ||
+      ({offline:'等待执行设备上线',queued:'等待执行名额',reconnecting:'正在核对原执行进程',dispatching:'等待执行器确认'})[cur.remotePhase] ||
       ({thinking:'思考中',tool:'使用工具中',waiting:'等待返回',text:'正在回复'})[cur.info?.phase]
     const secs=Math.max(0,Math.floor((d.now()-cur.startedAt)/1000))
     return [line(x),host,phase,steps(cur),'已运行 '+(secs<60 ? secs+' 秒' : Math.floor(secs/60)+' 分钟')].filter(Boolean).join(' · ')
@@ -148,14 +151,16 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
   }
   function report(x){
     if(!agent)return
-    const status=workOutcome(x)
-    if(status)agent?.settle('work',x.id,status,workRecord(x).id)
+    const {status,runId,taskId}=workReceipt(x)
+    if(status)agent.settle('work',runId,status,taskId)
   }
   // Recovery may repeat only the read-only assessment, never the work itself.
   const assessing=new Set()
   function assess(x){
     if(!agent||x.state!=='replied'||x.reviewDue==null||x.reviewDue>d.now()||assessing.has(x.id))return
-    if(!x.goal||!x.result||x.reviewAttempts>=2){
+    const brief=x.reviewGroup?x.result:reviewBrief(x.result)
+    if(!x.goal||!brief||x.reviewAttempts>=4){
+      x.reviewReason??='缺少可核验的结果，请核对原执行记录。'
       delete x.reviewDue
       x.acceptance='unverified'
       d.save()
@@ -167,11 +172,15 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
     x.acceptance='reviewing'
     d.save()
     report(x)
-    const review=Promise.resolve().then(()=>judge({goal:x.goal,brief:x.reviewGroup?x.result:conclusion(x.result),steps:x.stepCounts}))
-      .catch(()=>'unverified').then(result=>{
-        if(byId(x.id)!==x||x.state!=='replied')return
+    const {goal,result:output,version,runId}=x
+    const review=Promise.resolve().then(()=>judge({goal,brief,steps:x.stepCounts,explain:true}))
+      .catch(()=>'unverified').then(verdict=>{
+        if(byId(x.id)!==x||x.state!=='replied'||x.goal!==goal||x.result!==output||x.version!==version||x.runId!==runId)return
+        const result=reviewedStatus(verdict)
         x.acceptance=result
-        if(result==='unverified'&&x.reviewAttempts<2)x.reviewDue=d.now()+30000
+        const retry=result==='unverified'&&!verdict?.reason&&x.reviewAttempts<4
+        x.reviewReason=verdict?.reason||(result==='unverified'?(retry?'暂未取得验收结论，将自动复核。':'验收证据不足，请核对原执行记录。'):undefined)
+        if(retry)x.reviewDue=d.now()+[30000,120000,600000][x.reviewAttempts-1]
         else delete x.reviewDue
         d.save()
         report(x)
@@ -221,6 +230,7 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
     const revision=cur?.followups?.length
     const resumable=()=>['replied','previous','stopped','paused','interrupted','failed'].includes(x.state) && (!!d.thread(x.mid)?.sessionId || request.fromDetail && !!x.goal) && !!d.thread(x.mid) && !d.running.has(x.mid) &&
       !d.queue.some(j=>j.threadKey===x.mid) && !db.jobs.some(j=>j.mid===x.mid && j.id>x.id)
+    if(kind==='resume'&&active(x))return {literal:'任务仍在运行，没有重复启动。'}
     const canResume=kind==='resume' && resumable()
     if (kind==='resume' && !active(x) && !canResume) return {literal:line(x)+'。请回原工作话题继续。'}
     if (!canResume && (!active(x) || (!cur && !queued))) return {literal:line(x)}
@@ -250,7 +260,8 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
           next.key=createHash('sha256').update(token).digest('hex')
           next.appOwned=true
           delete next.ref
-          job.cardP=publish(next,'工作 #'+job.taskRoot,'继续处理',job)
+          if(d.thread(x.mid)?.sessionTarget)next.quietPlan=true
+          else job.cardP=publish(next,'工作 #'+job.taskRoot,'继续处理',job)
         }else job.cardP=d.createCard(job,{title:'继续处理',md:'正在接续工作 #'+x.id,template:'blue'})
       } else if (cur) {
         if (kind==='stop') { cur.stopReason='stopped'; cur.handle?.stop('stopped') }
@@ -274,71 +285,21 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
       return true
     }}
   }
-  function snapshot() {
-    if (!enabled) return []
-    reconcile()
-    return tasks().filter((x,i)=>i<8||active(x)).map(x=>({id:x.id,endedAt:x.endedAt,...(x.project?.length?{project:x.project}:{}),state:x.state,status:describe(x),active:active(x)}))
-  }
-  // Search original task details here, return only the private-channel status.
-  function observe({query,target,project,includeTitle=false}={}){
-    if(!enabled)return []
-    reconcile()
-    return tasks().flatMap(x=>{
-      const record=workRecord(x),id=record.id
-      if(target && target!==id || !projectMatch(project,x.project))return []
-      const cur=runner(x),thread=d.thread(x.mid)
-      const text=cur?.job.text || d.queue.find(j=>taskId(j)===x.id)?.text ||
-        thread?.routeTurns?.findLast(t=>t.kind==='user')?.text
-      if(!matches(query,id,x.label,text,thread?.title,describe(x),cur?.route,...record.workSpace,...(x.project||[])))return []
-      const route=cur?.route||x.route||thread?.route
-      const progress={phase:cur?.info?.phase||x.state,elapsedMs:Math.max(0,(x.endedAt??d.now())-(cur?.startedAt??x.at)),
-        host:route==='ubuntu'?'Ubuntu':route==='codex'?'Mac':undefined,
-        agent:route==='ubuntu'?'Claude':route==='codex'?'Codex':undefined,
-        steps:stepCounts(cur?.steps)??x.stepCounts,acceptance:x.acceptance,delivery:x.delivery,messageId:x.messageId,exitCode:x.exitCode}
-      const sessionName=thread?.title&&!/^工作 #\d+$/.test(thread.title)?label(thread.title):undefined
-      const title=includeTitle && x.tool!=='feishu' && x.state!=='draft' ? sessionName||x.label||label(thread?.routeTurns?.find(t=>t.kind==='user')?.text)||label(thread?.title)||label(text) : undefined
-      return [{...record,...(title?{title}:{}),mirror:x.mirror,route,progress,active:active(x),status:describe(x)}]
-    })
-  }
-  // Paired Android only. Never add bodies to observe(), voice context or cards.
-  function detail(target){
-    if(!enabled)return []
-    reconcile()
-    return tasks().filter(x=>workRecord(x).id===target).map(x=>{
-      const cur=runner(x),thread=d.thread(x.mid)
-      const queued=d.queue.find(j=>taskId(j)===x.id)
-      // Old route turns have no run ID. Only associate exact completion times.
-      const turns=(thread?.routeTurns||[]).filter(t=>{
-        const ts=Date.parse(t.ts)
-        return x.endedAt && ts>=x.at && ts<=x.endedAt && x.endedAt-ts<1000 &&
-          !db.jobs.some(other=>other!==x && other.mid===x.mid && other.endedAt && Math.abs(other.endedAt-ts)<1000)
-      })
-      const goal=x.tool==='feishu'?undefined:x.goal||x.held?.text||cur?.job.text||queued?.text||x.text||
-        turns.filter(t=>t.kind==='user').map(t=>t.text).join('\n')
-      const result=x.result||turns.find(t=>t.kind==='final')?.text
-      const original=x.original||(!x.root && x.direct && turns[0]?.kind==='user' && thread?.routeTurns?.[0]===turns[0]?detailText(turns[0].text):undefined)
-      return {runId:x.id,original,at:x.at,startedAt:x.startedAt,endedAt:x.endedAt,
-        state:x.state,status:describe(x),goal:detailText(goal),result:detailText(result),
-        trail:cur?.taskTrail||x.trail,acceptance:x.acceptance,mirror:x.mirror,delivery:x.delivery}
-    })
-  }
-  function sessionSource(target){
-    if(!enabled)return
-    const x=tasks().find(j=>workRecord(j).id===target)
-    if(!x || x.tool==='feishu')return
-    const cur=runner(x),thread=d.thread(x.mid)
-    const route=cur?.route||x.route||thread?.route
-    const sid=cur?.info?.codexThreadId||cur?.info?.sessionId||thread?.sessionId
-    if(sid)return {kind:route==='codex'?'codex':'claude',remote:route==='ubuntu',sid}
-  }
+  const {snapshot,observe,detail,sessionSource}=workViews({d,db,enabled,reconcile,tasks,active,runner,taskId,describe,label,stepCounts,detailText})
   function options(target){
     const x=tasks().find(j=>workRecord(j).id===target)
     if(!enabled || !x || x.tool==='feishu')return {}
     const cur=runner(x),queued=d.queue.find(j=>taskId(j)===x.id)
-    const version=[x.id,x.version||0,x.state,cur?.followups?.length||0,!!cur?.stopReason].join(':')
+    const phone=cur&&d.attachRemote&&d.thread(x.mid)?.sessionTarget?.engine==='claude'
+    const turn=phone&&cur.handle?.inputTurn
+    const version=[x.id,x.version||0,x.state,cur?.followups?.length||0,!!cur?.stopReason,turn||''].join(':')
     const actions=[]
     if(!x.restricted && !cur?.job.group && !queued?.group && !cur?.stopReason && !cur?.finished){
-      if(active(x) && (cur||queued))actions.push('pause','add','redirect')
+      if(active(x) && (cur||queued)){
+        actions.push('pause')
+        if(!cur||!d.attachRemote||turn)actions.push('add')
+        if(!phone||turn)actions.push('redirect')
+      }
       else if(x.state==='paused' && x.held)actions.push('resume','add','redirect')
       else if(['stopped','paused','interrupted','failed','previous','replied'].includes(x.state) &&
         d.thread(x.mid) && (x.goal||d.thread(x.mid).sessionId) && !d.running.has(x.mid) && !d.queue.some(j=>j.threadKey===x.mid))
@@ -391,6 +352,28 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
       return '已恢复排队。'
     }
     const kind=action==='pause'?'stop':active(x)?action:'resume'
+    const cur=runner(x)
+    if(cur&&d.attachRemote&&d.thread(x.mid)?.sessionTarget?.engine==='claude'&&['add','redirect'].includes(kind)){
+      const handle=cur.handle,turn=handle?.inputTurn
+      if(!turn||!handle.input||!key||cur.job.group||cur.finished||cur.stopReason||containsSecret(text)||text.includes(MASK))return stale
+      const token=createHash('sha256').update('app:'+id+':'+key).digest('hex')
+      if(db.changes?.includes(token))return stale
+      // Fence the attempt before dispatch. Never replay a message on lost acknowledgement.
+      db.changes=[...(db.changes||[]),token].slice(-500)
+      x.version=(x.version||0)+1
+      if(d.save()===false)return '无法记录发送状态，未发送。'
+      return Promise.resolve(handle.input({op:kind,turn,text,clientUserMessageId:queueMessageId(key),deadline:Date.now()+5500})).then(reply=>{
+        if(reply?.error==='stale')return '当前轮次已变化或有待处理的输入，未发送。请刷新后重试。'
+        if(!reply?.ok)return '未核实 Claude 收到消息，请查看原会话，不自动重发。'
+        if(runner(x)===cur&&!cur.finished){
+          if(kind==='redirect')cur.steps=null
+          ;(cur.followups ||= []).push(text)
+          focus.focus(x.id)
+          d.save()
+        }
+        return kind==='redirect'?'已打断当前轮次，Claude 已接收新要求。':'Claude 已接收补充，未打断当前任务。'
+      })
+    }
     const item=control({kind,id:x.id,fromDetail:true,text:kind==='stop'?'':[extra,text].filter(Boolean).join('\n')},'app:'+id+':'+key)
     if(!item.approve)return item.literal||stale
     if(kind==='stop')x.pauseRequested=true
@@ -402,7 +385,7 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
     const safe=redact(value).trim()
     return safe.length>12000?safe.slice(0,12000)+'\n…（已截取前 12000 字）':safe
   }
-  async function handle({id,text,original,audio,created,group,planned,onQueued,sendIntent,reference,project,structured,quietPlan}, deliver = notify) {
+  async function handle({id,text,original,audio,created,group,planned,onQueued,sendIntent,reference,project,structured,quietPlan,sessionTarget}, deliver = notify) {
     if (!structured && !planned && !group && enabled && !/^(确认工作|停止工作|工作进度|\/work status)/.test(text) &&
         (!created || d.now()-created<=TEN_MIN)) {
       const plan=await resolveGroup(text,'private')
@@ -479,7 +462,7 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
       if(reference && (sendIntent || outbound(task))) return reply(help)
       const approval=!group && (sendIntent || outbound(task))
       const md=approval ? '涉及对外消息，待确认 · '+localStamp(d.now())+' 起十分钟内有效\n\n'+task.replace(/[<>]/g,'') : '排队中'
-      x={id:n,key,...(quietPlan?{quietPlan:true,direct:true}:{}),original:detailText(original||text),at:d.now(),mid:'companion-work-'+n,appOwned:true,mirror:'pending',state:'draft',project:projects(project),text:task,...(group?{group}:{})}
+      x={id:n,key,...(sessionTarget?{sessionTarget}:{}),...(quietPlan?{quietPlan:true,direct:true}:{}),original:detailText(original||text),at:d.now(),mid:'companion-work-'+n,appOwned:true,mirror:'pending',state:'draft',project:projects(project),text:task,...(group?{group}:{})}
       db.jobs.push(x)
       db.jobs=db.jobs.filter((j,i)=>i>=db.jobs.length-500 || ['queued','running','draft','paused'].includes(j.state))
       if(x.quietPlan)delete x.mirror
@@ -563,6 +546,7 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
     x.restricted=!!x.group
     x.label=label(x.text)
     d.threads[mid]=newThread(mid,{createdAt:now,lastActiveAt:now,title:'工作 #'+x.id,project:x.project,cwd:d.cfg.cwd,cards:cardId?[cardId]:[]})
+    if(x.sessionTarget)d.threads[mid].sessionTarget=x.sessionTarget
     const job={messageId:cardId||mid,appOwned:x.appOwned,project:x.project,chatId:null,text:x.text,msgType:'text',createTime:now,receivedAt:now,
       ...(reference?{parent:{text:reference.text},referenceRoute:reference.route}:{}),
       threadKey:mid,mode:'new',cardId,lastCardAt:now,noReact:true,workId:x.id,...(x.group?{group:x.group}:{})}
@@ -571,7 +555,13 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
     delete x.text
     x.state='queued'
     if(!x.quietPlan)focus.focus(x.id)
-    d.save()
+    if(d.save()===false&&x.sessionTarget){
+      d.queue.pop()
+      delete d.threads[mid]
+      db.jobs.splice(db.jobs.indexOf(x),1)
+      d.state.queue=d.state.queue.filter(j=>j.threadKey!==mid)
+      throw Error('session checkpoint unavailable')
+    }
     if(x.appOwned && !cardId&&!x.quietPlan)job.cardP=publish(x,'工作 #'+x.id,'排队中',job)
     d.pump()
     reconcile()
@@ -606,6 +596,20 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
     subscribeVoice(fn) {
       listeners.add(fn)
       return () => listeners.delete(fn)
+    },
+    async startSession({key,text,target,offline,lookup}){
+      if(!enabled||!d.attachRemote||!d.cfg.ownerOpenId)return {code:503}
+      const id='app-session-'+key
+      const digest=createHash('sha256').update(id).digest('hex')
+      const prior=db.jobs.find(x=>x.key===digest)
+      if(prior)return {id:'work:'+prior.id}
+      if(lookup)return {code:404}
+      if(offline||d.stopping||d.corrupt)return {code:503}
+      if(outbound(text)||containsSecret(text)||text.includes(MASK))return {code:422}
+      let queued
+      await handle({id,text:'工作：'+text,original:text,planned:true,quietPlan:true,sessionTarget:target,
+        project:[target.area],created:d.now(),onQueued(n){queued=n}},async()=>{})
+      return queued?{id:'work:'+queued}:{code:503}
     },
     async transferSession({binding,workSpace,text,context,title}){
       // One successor per immutable source binding. A retry cannot fork another.
@@ -697,7 +701,10 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
         if(job.project?.length && !x.project?.length)x.project=projects(job.project)
         delete x.retry
       }
-      if (!job.workId && !job.runtimeGoal) return
+      if (!job.workId && !job.runtimeGoal) {
+        if(x?.direct&&agent&&!job.group)return {tools:'完成工作时第一行用“结论：”提供不超过 100 字的验收摘要。只写已核实的结果和未完成条件，不含标识符、链接或敏感信息。'}
+        return
+      }
       return {tools:'这是 用户 从个人版明确交代的工作任务。先按目标制定计划，分步执行并核对结果。证据不足时在原授权内换方法，写操作结果不明时只核查，不重复提交。在详情列出已验证结果和未解决事项。只在当前工作话题汇报详情和附件；不要读取或写入个人版对话、记忆和配置，也不要自行给个人版发消息。需要澄清、对外发送或生产写操作时遵循既有审批要求。'}
     },
     onRunEnd(cur,res){
@@ -705,23 +712,28 @@ export function workBridge(d, notify, enabled = true, groups=groupDirectory({clo
       if(!enabled || !x)return
       x.endedAt=d.now()
       x.route=cur.route
+      delete x.reviewDue;delete x.reviewReason;delete x.reviewAttempts;delete x.reviewGroup
       x.goal=detailText([cur.job.text,...(cur.followups||[])].join('\n'))
-      x.result=detailText(cur.groupBrief||res.result?.text)
+      x.result=detailText(res.partial?res.result?.text:cur.groupBrief||res.result?.text)
       x.trail=cur.taskTrail
       x.steps=cur.groupStatus || steps(cur,true)
       x.stepCounts=stepCounts(cur.steps)
-      if (res.stopReason==='stopped') x.state=x.pauseRequested?'paused':'stopped'
+      if(res.uncertain){
+        x.state='interrupted'
+        x.result='无法确认远端执行是否结束。请先核对原会话，不要重复提交。'
+      }else if (res.stopReason==='stopped') x.state=x.pauseRequested?'paused':'stopped'
       else if (res.stopReason==='shutdown') x.state='interrupted'
       else if (res.stopReason || res.spawnError || !res.result || res.result.isError) x.state='failed'
       else x.state='replied'
       delete x.pauseRequested
-      if(x.state==='replied' && agent && (cur.job.workId||cur.job.runtimeGoal)){
+      if(res.partial)x.acceptance='partial'
+      else if(x.state==='replied' && agent && (cur.job.workId||cur.job.runtimeGoal||x.direct)){
         x.acceptance=res.exitCode?'failed':'unverified'
-        if(!res.exitCode && x.result && x.goal && (cur.job.group?cur.groupBrief:conclusion(x.result))){
+        if(!res.exitCode && x.result && x.goal && (cur.job.group?cur.groupBrief:reviewBrief(x.result))){
           x.reviewGroup=!!cur.job.group
           x.reviewDue=d.now()
           x.acceptance='reviewing'
-        }
+        }else if(!res.exitCode)x.reviewReason='缺少可核验的结果摘要，请查看原执行记录。'
       }
       if(x.appOwned&&!x.quietPlan)x.mirror='syncing'
       d.save()

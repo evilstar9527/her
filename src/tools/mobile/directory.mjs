@@ -1,6 +1,6 @@
 import {strength,reinforce,retain} from './recency.mjs'
 import {join} from 'node:path'
-import {appKey} from './app-pages.mjs'
+import {appKey,contactChannel} from './app-pages.mjs'
 import {controls} from './routes.mjs'
 import {containsSecret,readJSON,writeFileAtomic} from '../../infrastructure/util.mjs'
 
@@ -69,26 +69,30 @@ export function directory(dir,clock=Date.now){
       .sort((a,b)=>b.score-a.score || b.at-a.at)
   }
   function contact(name){
-    const rows=list('微信','contact').filter(r=>norm(r.name)===norm(name))
+    const rows=list(contactChannel,'contact').filter(r=>norm(r.name)===norm(name))
     if(rows.length>1 || rows[0]?.ambiguous)return {ambiguous:true}
     if(rows.length===1 && rows[0].name===name)return rows[0]
   }
   // Character spans only. Never send unrelated names from the directory.
   function mentions(text){
     const result=[]
-    for(const r of list('微信','contact')){
+    for(const r of list(contactChannel,'contact')){
       const start=text.indexOf(r.name)
       if(start<0 || r.name.length<2 || r.ambiguous)continue
       result.push({start,end:start+r.name.length,priority:r.score})
     }
     return result.slice(0,5)
   }
-  return {note,list,contact,mentions,bindWechat,identity,ownerContact}
+  function verifiedNames(){
+    const contacts=list(contactChannel,'contact').filter(r=>r.uses&&!r.ambiguous).slice(0,30)
+    return [...identities().flatMap(r=>[r.remark,r.nickname]),...contacts.map(r=>r.name)]
+  }
+  return {note,list,contact,mentions,bindWechat,identity,ownerContact,verifiedNames}
 }
 
 // Match current, unambiguous UI handles only. No private name list in a prompt.
 function displayName(label){
-  return label==='音乐列表入口'?'音乐':label
+  return typeof label==='string'?label.replace(/^(.+)列表入口$/u,'$1'):label
 }
 export function familiar(rows,nodes,goal){
   const hints=[]
@@ -110,16 +114,17 @@ export function selection(view,action,goal,kind,rows=[]){
     return {kind,name,source:'selection'}
 }
 
-// Bilibili exposes navigation aliases for save controls. Require a collection
-// listing with count badges before interpreting adjacent rows as folder names.
+// A count badge needs collection context. A generic navigation label alone
+// is never evidence of a user's collection. Older clients used list aliases.
 export function collections(nodes){
-  if(!nodes.some(n=>n.label==='音乐列表入口'))return []
+  const header=/^(?:我的收藏|收藏夹|收藏列表|Favorites|Library|.+收藏夹|.+列表入口)$/u
+  if(!nodes.some(n=>typeof n.label==='string' && header.test(n.label)))return []
   const rows=[]
   for(const [i,n] of nodes.entries()){
-    if(typeof n.label!=='string' || !n.label.endsWith('个内容') || n.label.length<=3 || !Number.isSafeInteger(Number(n.label.slice(0,-3))))continue
+    if(!/^\d{1,6}\s*(?:个内容|个视频|个项目|篇笔记|首歌曲|items?)$/iu.test(n.label))continue
     const label=nodes[i-1]?.label
     const name=displayName(label)
-    if(valid(name) && !name.endsWith('个内容') && !controls.test(name))rows.push({name,kind:'collection',source:'collection'})
+    if(valid(name) && !header.test(name) && !/^\d/.test(name))rows.push({name,kind:'collection',source:'collection'})
   }
   return rows
 }

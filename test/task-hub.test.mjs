@@ -282,3 +282,14 @@ test('任务对话绑定卡片、区分问答和执行，重复请求和过期�
   assert.deepEqual(calls,[['work:1','add','补充']])
   assert.equal((await d.detail('work:2')).turns.length,0)
 })
+
+test('迟到的修改、停止或新建动作均不能抢占同一个应用的新轮次',()=>{
+  const existing={id:'mobile:abc',app:'示例',state:'running',runId:'new'}
+  const core={plans:new Map([['new',{taskId:existing.id,app:existing.app,readOnly:true}]]),taskHistory:()=>[existing]}
+  const hub=taskHub({core,memory:{},mobile:{start:assert.fail,cancel:assert.fail}})
+  for(const operation of ['update','stop','start']){
+    const result=hub.execute({tool:'mobile',operation,app:'示例',goal:'看最新内容',context:''},
+      {utterance:'换一下',observed:[{...existing,runId:'old'}]})
+    assert.equal(result.status,'blocked')
+  }
+})

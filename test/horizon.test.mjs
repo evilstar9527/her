@@ -313,3 +313,48 @@ test('长期规划期间上下文被纠正，过期决定不执行，下一次�
   assert.equal(e.calls(),1)
   service.close()
 })
+
+test('首轮只读计划沿用到后台，重启后按已核实的结果决定下一步，不重做',async()=>{
+  let plans=0
+  const x=env({decide:async()=>{plans++;return wait}})
+  const {hub}=x.boot()
+  const {context,...step}=read.request
+  await hub.turn({key:'seed',utterance:original})({...create,initialReads:[step],milestones:read.milestones})
+  await x.boot().service.tick()
+  assert.equal(x.calls(),1)
+  assert.equal(plans,0)
+  await x.boot().service.tick()
+  assert.equal(x.calls(),1)
+  assert.equal(plans,1)
+})
+test('混入越权首步时整批失效，后台根据授权重新规划',async()=>{
+  let plans=0
+  const x=env({decide:async()=>{plans++;return wait}})
+  const {hub,service}=x.boot()
+  const {context,...step}=read.request
+  await hub.turn({key:'unsafe',utterance:original})({...create,initialReads:[step,{...step,tool:'work',operation:'start'}]})
+  await service.tick()
+  assert.equal(x.calls(),0)
+  assert.equal(plans,1)
+})
+test('重启后等待回执的三个目标仍占名额，第四个只在有空位时启动',async()=>{
+  let launched=0
+  const x=env({decide:async data=>data.evidence.length?wait:
+    {...read,request:{...read.request,tool:'work',operation:'start',goal:data.goal}},
+    planSubmit:async()=>({pending:true,id:'work:'+(++launched),runId:launched})})
+  const {hub,service}=x.boot()
+  for(let i=1;i<=4;i++){
+    const goal='跟进 '+i
+    await hub.turn({key:goal,utterance:goal})({...create,authorization:goal,goal})
+  }
+  await service.tick()
+  assert.equal(launched,3)
+  const restored=x.boot()
+  await restored.service.tick()
+  assert.equal(launched,3)
+  restored.agent.settle('work',1,'completed','work:1')
+  x.advance(60001)
+  await restored.service.tick()
+  await restored.service.tick()
+  assert.equal(launched,4)
+})

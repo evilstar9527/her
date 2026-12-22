@@ -1,3 +1,4 @@
+import {queueMessageId} from '../src/tasks/session-adapter/flight.mjs'
 import '../scripts/test-env.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
@@ -80,4 +81,60 @@ test('任务页直发保留问题原文、只送到当前窗口一次，回执�
   assert.equal(result.data.turns.at(-1).direct,true)
   await dialog.send(id,edit)
   assert.deepEqual(sent.map(a=>[a[0],a.at(-1)]),[['send',edit.text]])
+})
+
+test('SSH 回显跨重启按消息认领，旧同文和重复请求不重投',async()=>{
+  const file=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'dialog-')),'log.json')
+  const id='codex:abc',key='test-key-abcdefgh',text='继续'
+  let calls=0
+  const events=[{uid:'old',role:'user',text,ts:1}]
+  const make=()=>taskDialog({file,lookup:async()=>({task:{readOnly:true,id},runs:[]}),
+    stream:{page:async()=>({events,total:events.length,controls:['add']}),apply:async(_,action,msg,k)=>{
+      calls++;assert.deepEqual([action,msg,k],['add',text,key]);return 'queued'
+    }}})
+  const dialog=make(),{revision}=await dialog.detail(id)
+  const body={key,revision,action:'direct',text}
+  const result=await dialog.send(id,body)
+  assert.equal(result.data.turns[0].answer,'queued')
+  assert.equal(result.data.turns[0].delivery,'sent')
+  events.push({uid:'new',role:'user',text,ts:Date.now()-4000,clientId:queueMessageId(key)})
+  assert.equal((await make().send(id,body)).data.turns[0].delivery,'consumed')
+  assert.equal((await make().detail(id)).turns[0].delivery,'consumed')
+  assert.equal(calls,1)
+})
+
+test('task dialogue renders structured replies without leaking transport metadata',async()=>{
+  const {transcriptText}=await import('../src/tasks/session-stream.mjs')
+  const raw='<send_user_message_question_reply>\n[{"questionItemId":"internal","question":"Which?","answer":"A"}]\n</send_user_message_question_reply>'
+  assert.equal(transcriptText('user',raw),'问　Which?\n\n答　A')
+  assert.equal(transcriptText('assistant',raw),raw)
+})
+
+test('明确拒绝的直发不进入回显队列，后来手动输入同文也不算送达',async()=>{
+  const file=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'dialog-')),'log.json')
+  const id='codex:test',text='继续',events=[]
+  const make=()=>taskDialog({file,lookup:async()=>({task:{readOnly:true,id},runs:[]}),
+    stream:{page:async()=>({events,total:events.length,controls:['add']}),apply:async()=>({delivery:'rejected',receipt:'未发送'})}})
+  const d=make(),{revision}=await d.detail(id)
+  const result=await d.send(id,{key:crypto.randomUUID(),revision,action:'direct',text})
+  assert.equal(result.data.turns[0].delivery,'rejected')
+  events.push({role:'user',text,ts:Date.now(),uid:'manual'})
+  assert.equal((await make().detail(id)).turns[0].delivery,'rejected')
+})
+
+test('旧版写入的占用回执纠正为未发送，解锁后只接受主动重试',async()=>{
+  const file=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'dialog-')),'log.json')
+  const id='codex:test',key=crypto.randomUUID(),text='继续'
+  fs.writeFileSync(file,JSON.stringify({epoch:0,rows:[{id,turns:[{key,text,delivery:'sent',answer:'原客户端未开放直控，未排队。'}],flight:{[key]:{state:'sent',at:Date.now()}}}]}))
+  let calls=0
+  const d=taskDialog({file,lookup:async()=>({task:{readOnly:true,id},runs:[]}),
+    stream:{page:async()=>({events:[],total:0,controls:['add']}),apply:async()=>{calls++;return '已接收'}}})
+  const {revision,turns}=await d.detail(id)
+  assert.equal(turns[0].delivery,'rejected')
+  assert.deepEqual(d.context(id).flight,{})
+  const body={key,revision,action:'direct',text}
+  assert.equal((await d.send(id,body)).data.submission.delivery,'rejected')
+  assert.equal(calls,0)
+  assert.equal((await d.send(id,{...body,key:crypto.randomUUID()})).data.submission.delivery,'sent')
+  assert.equal(calls,1)
 })

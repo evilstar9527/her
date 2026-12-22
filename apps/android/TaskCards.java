@@ -11,6 +11,18 @@ import org.json.*;
 import static org.example.companion.History.*;
 
 final class TaskCards {
+    static String proof(JSONObject goal){
+        String label;
+        switch(goal.optString("status")){
+            case "completed":label="已完成";break;
+            case "partial":label="部分完成";break;
+            case "failed":label="执行失败";break;
+            case "cancelled":label="已取消";break;
+            default:label=goal.optInt("pending")>0?"进行中":"结果待核实";
+        }
+        int total=goal.optInt("required");
+        return label+(total>0?"  ·  已完成步骤 "+goal.optInt("verified")+" / "+total:"");
+    }
     final History h;
     TaskCards(History owner){h=owner;}
     int dp(int n){return h.dp(n);}
@@ -43,8 +55,8 @@ final class TaskCards {
     }
     GradientDrawable panel(boolean hero){
         GradientDrawable d=hero?new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{0xff4a322e,0xff332729,0xff282329}):h.pill(PANEL,20);
-        d.setCornerRadius(dp(20));d.setStroke(Math.max(1,dp(1)),hero?0x38ffc7a5:0x0dffffff);
+            new int[]{0xffffece0,0xfffff9f6,0xfff9effa}):h.pill(PANEL,20);
+        d.setCornerRadius(dp(20));d.setStroke(Math.max(1,dp(1)),hero?0x28b04155:0x10412e38);
         return d;
     }
     void tile(JSONObject x,int idx,String status,String name){
@@ -52,10 +64,11 @@ final class TaskCards {
         boolean hero=plan&&idx==1;
         int tint=idx==1?MINT:idx==3?PEACH:MUTED;
         LinearLayout tile=h.box(true);
-        tile.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x18ffffff),panel(hero),null));
+        tile.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x12412e38),panel(hero),null));
         tile.setPadding(dp(17),dp(15),dp(17),dp(15));
         LinearLayout top=h.box(false);
         TextView tag=label(plan?"长期计划":h.scopeName(x),13,plan?PEACH:MUTED,true);
+        tag.setSingleLine();tag.setEllipsize(android.text.TextUtils.TruncateAt.END);
         if(plan)leading(tag,R.drawable.ui_orb,19,PEACH);
         top.addView(tag,flex());
         TextView phase=label(status,12,tint,true);
@@ -78,7 +91,7 @@ final class TaskCards {
         if(!repo.isEmpty()||plan){
             TextView chip=h.brief(plan?h.scopeName(x):repo,12,PEACH,1);
             chip.setMaxWidth(dp(120));chip.setPadding(dp(8),dp(3),dp(8),dp(3));
-            chip.setBackground(h.pill(0x18ffc6a7,7));footer.addView(chip);
+            chip.setBackground(h.pill(0xfffce9e5,7));footer.addView(chip);
             footer.addView(new Space(h),dp(10),1);
         }
         long next=x.optLong("nextAt");
@@ -100,7 +113,7 @@ final class TaskCards {
         if(done)dot.setImageDrawable(icon(R.drawable.ui_check,14,tint));
         else if(active)dot.setImageDrawable(icon(R.drawable.ui_next,13,tint));
         line.addView(dot,dp(19),dp(19));line.addView(new Space(h),dp(11),1);
-        TextView item=label(name,14,active?INK:done?0xffd1e2d9:MUTED,active);
+        TextView item=label(name,14,active?INK:done?MINT:MUTED,active);
         item.setLineSpacing(dp(3),1);line.addView(item,flex());
         box.addView(line,space(7,7));
     }
@@ -118,7 +131,7 @@ final class TaskCards {
         };
         header.setOnClickListener(v->{if(!h.folds.add(key))h.folds.remove(key);show.run();});
         parent.addView(header,-1,dp(49));parent.addView(content,-1,-2);show.run();
-        View rule=new View(h);rule.setBackgroundColor(0x18ffffff);parent.addView(rule,-1,1);
+        View rule=new View(h);rule.setBackgroundColor(0x12412e38);parent.addView(rule,-1,1);
     }
     void plan(LinearLayout parent,JSONObject data){
         JSONObject p=data.optJSONObject("plan"),task=data.optJSONObject("task");
@@ -129,14 +142,6 @@ final class TaskCards {
         LinearLayout top=h.box(false);
         TextView title=label("执行计划",16,INK,true);leading(title,R.drawable.ui_orb,20,PEACH);
         top.addView(title,flex());
-        boolean pause=h.available.contains("pause"),resume=h.available.contains("resume");
-        if(pause||resume){
-            TextView action=label(pause?"暂停":"恢复",13,PEACH,true);
-            leading(action,pause?R.drawable.ui_pause:R.drawable.ui_resume,15,PEACH);
-            action.setPadding(dp(10),0,dp(9),0);action.setGravity(Gravity.CENTER);action.setBackground(h.pill(0x19ffbc97,20));
-            action.setOnClickListener(v->h.submit(pause?"pause":"resume"));
-            top.addView(action,dp(78),dp(38));
-        }
         box.addView(top);
         LinkedHashMap<String,String> links=new LinkedHashMap<>();
         int verified=p.optInt("verified"),skip=Math.max(0,verified-2),n=0;

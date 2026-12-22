@@ -1,3 +1,4 @@
+import {activeFact,excludedTurns,sourcesOf,newestFact} from '../memory/facts.mjs'
 // Derived personal context. Facts are resolved from original user statements.
 // An idle thought is a hypothesis with live references, never a tool request.
 import {pursuits} from '../life/pursuits.mjs'
@@ -21,9 +22,9 @@ export function threads({encode,db,grams,parse,persist,companionState,recent,roo
   const book=db.thinking??={items:[],revision:0}
   const plans=pursuits(book,safe)
   const planRows=()=>db.curiosity.paused?[]:plans.rows(sources())
-  const notes=()=>db.notes.filter(m=>!m.outdated && !m.muted && !m.closed && safe(m.quote))
+  const notes=()=>db.notes.filter(m=>activeFact(m) && safe(m.quote))
   const entries=()=>{
-    const excluded=new Set(db.notes.filter(m=>m.muted || m.closed || m.outdated).map(m=>m.source))
+    const excluded=excludedTurns(db)
     return db.journal.entries.filter(e=>!excluded.has(e.id) && safe(e.user) && !e.user.includes('转写存疑'))
   }
   const readings=()=>db.curiosity.paused?[]:db.curiosity.finds.filter(x=>x.feedback!=='mute')
@@ -37,7 +38,7 @@ export function threads({encode,db,grams,parse,persist,companionState,recent,roo
   const history=/记得|回忆|以前|之前|原来|上回|上次|当初|曾经|那时候|聊过|提过|讨论过|还记不记得/
   const period=/上周|这周|本周|上个月|上月|这个月|本月/
   async function recall(q,now){
-    if(!safe(q)||(!encode && (process.platform!=='darwin'||process.env.HER_OFFLINE==='1')))return ''
+    if(!safe(q)||(!encode && (process.platform!=='darwin'&&!process.env.HER_EDGE_DIR||process.env.HER_OFFLINE==='1')))return ''
     const range=interval(q,now)
     const accept=x=>!range || (range.day ? localDate(x.at)===range.day :
       localDate(x.at)>=range.from && localDate(x.at)<range.to)
@@ -138,7 +139,7 @@ export function threads({encode,db,grams,parse,persist,companionState,recent,roo
   }
   function invalidate(m){
     const live=sources()
-    const removed=new Set(['n'+m.id,'e'+m.source])
+    const removed=new Set(['n'+m.id,...sourcesOf(m).map(id=>'e'+id)])
     book.items=book.items.filter(x=>x.refs.every(k=>!removed.has(k) && live.has(k)) &&
       !x.idea.includes(m.quote) && !x.question.includes(m.quote))
     for(const k of removed)live.delete(k)
@@ -147,7 +148,7 @@ export function threads({encode,db,grams,parse,persist,companionState,recent,roo
   }
   function goals(){
     return notes().filter(m=>Object.hasOwn(labels,m.kind) && !m.closed)
-      .sort((a,b)=>b.at-a.at).map(m=>({group:labels[m.kind],text:m.quote,at:m.at,id:m.id}))
+      .sort(newestFact).map(m=>({group:labels[m.kind],text:m.quote,at:m.at,id:m.id}))
   }
   // A shared theme can surface an old episode even when today's words differ.
   // Return the dated user quote, never promote the diary's interpretation.

@@ -1,7 +1,6 @@
 package org.example.companion;
 
 import android.media.*;
-import android.widget.Toast;
 import java.nio.*;
 import java.util.concurrent.TimeUnit;
 import okhttp3.*;
@@ -24,7 +23,7 @@ final class TaskVoice {
                 if(cancelled)return;
                 page.runOnUiThread(()->{if(!cancelled)page.voiceState(false);});
                 if(wav.length<8044)throw new IllegalArgumentException();
-                Request r=new Request.Builder().url(Endpoint.URL.replace("ws://","http://").replace("/call","/tasks/speech"))
+                Request r=new Request.Builder().url(Endpoint.URL.replace("wss://","https://").replace("ws://","http://").replace("/call","/tasks/speech"))
                     .header("X-Companion-Client","android").header("X-Companion-History",page.clientKey())
                     .post(RequestBody.create(MediaType.parse("audio/wav"),wav)).build();
                 request=Call.client.newBuilder().followRedirects(false).readTimeout(95,TimeUnit.SECONDS).build().newCall(r);
@@ -40,7 +39,7 @@ final class TaskVoice {
         page.runOnUiThread(()->{
             if(cancelled||page.voice!=this)return;
             page.voice=null;page.voiceState(false);
-            if(text==null)Toast.makeText(page,"未能转写，请再试一次",Toast.LENGTH_SHORT).show();
+            if(text==null)Notice.show(page,"未能转写，请再试一次",false);
             else{
                 int start=Math.max(0,page.input.getSelectionStart()),end=Math.max(start,page.input.getSelectionEnd());
                 page.input.getText().replace(start,end,text);

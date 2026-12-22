@@ -2,7 +2,7 @@ import {readMac} from './mac.mjs'
 export {readRequest} from './mac.mjs'
 export {launchApp} from './app-pages.mjs'
 import {randomUUID} from 'node:crypto'
-import {appKey,pageRequest,selectedPages} from './app-pages.mjs'
+import {appKey,pageRequest,selectedPages,supports} from './app-pages.mjs'
 export {screens} from './screen.mjs'
 export {routes} from './routes.mjs'
 export {appKey,pageRequest,selectedPages}
@@ -58,7 +58,7 @@ export function mobileOpration(core,screen,{version=()=>6,fallback,clock=Date.no
   }
   function start(plan){
     const command=screen.navigationReady?screen.start(plan,()=>core.taskHistory?.()||[]):screen.start(plan)
-    return dispatch(command,{...plan,reviewTransfer:!!command.reviewTransfer || (appKey(plan.app)==='美团' && !!command.checkout && !!command.showResult)})?command:null
+    return dispatch(command,{...plan,reviewTransfer:!!command.reviewTransfer || (!!command.checkout && !!command.showResult)})?command:null
   }
   function cancel(text,selection){
     core.invalidate()
@@ -86,14 +86,9 @@ export function mobileOpration(core,screen,{version=()=>6,fallback,clock=Date.no
   // not cancel them. Replacing a task cancels both the read and its fallback.
   function lookup(req,{silent=false,diagnostic=false,onDispatch}={}){
     const {app,goal}=req
-    if(req.phoneOnly){
-      if(!core.online || version()<6 || !start({app,goal,readOnly:true,silent,diagnostic}))
-        return Promise.resolve('需要手机连接后才能读取个人收藏夹。')
-      return Promise.resolve('我在手机独立屏上查看音乐收藏夹。')
-    }
     if(req.creator){
       if(!core.online || version()<6){
-        const message='需要从手机 B 站账号核对更新，手机暂时没有连接。'
+        const message='需要从手机应用内核对更新，手机暂时没有连接。'
         const id=randomUUID()
         reserve(id,{app,goal,silent})
         core.event('screen-result:'+id+':'+message)
@@ -105,7 +100,16 @@ export function mobileOpration(core,screen,{version=()=>6,fallback,clock=Date.no
         playerReady:title=>{player=title},
         afterVerified:()=>!!player && req.show && dispatch({id:randomUUID(),app,handoff:true},
           {app,goal,uploadTitle:player})}
-      return Promise.resolve(start(plan)?'我在手机 B 站动态里核对。':'手机暂时没有连上。')
+      return Promise.resolve(start(plan)?'我在手机应用里核对更新。':'手机暂时没有连上。')
+    }
+    // Offline reads must never send a private query to a public adapter.
+    const phoneOnly=req.phoneOnly || !supports(app,'publicRead') ||
+      req.semantic && (req.semantic.routine==='music' || /收藏|私信|联系人|消息|订单|历史记录/.test(goal))
+    if(phoneOnly){
+      if(!core.online || version()<6 || !start({...req,query:req.topic??req.query,readOnly:true,silent,diagnostic}))
+        return Promise.resolve('需要手机连接后才能读取。')
+      onDispatch?.()
+      return Promise.resolve('我在手机独立屏上查。')
     }
     function onMac(failure){
       const id=randomUUID(),abort=new AbortController()
@@ -116,13 +120,13 @@ export function mobileOpration(core,screen,{version=()=>6,fallback,clock=Date.no
         if(plans.get(id)!==task || abort.signal.aborted)return '查询已停止。'
         if(task.forgotten){core.untrack(id);core.save();return '已停止。'}
         if(value)task.publicRead={source:value.source,ids:value.items.map(x=>x.id||null)}
-        const summary=value?.summary || failure || (app==='美团'?'手机没有连上，美团网页没有可核实的附近商家。':app+'暂时没读到公开结果。')
+        const summary=value?.summary || failure || (app+'暂时没读到公开结果。')
         core.event('screen-result:'+id+':'+summary)
         return summary
       })())
     }
     if(core.online && version()>=6){
-      const plan={app,goal,semantic:req.semantic,readOnly:true,query:req.topic,mealSearch:req.mealSearch,diagnostic}
+      const plan={...req,readOnly:true,query:req.topic??req.query,diagnostic}
       const cmd=screen.start(plan)
       // Only an explicit unavailable receipt can trigger a read on the Mac.
       // Never race the phone or retry a cancelled action on another device.
@@ -194,6 +198,7 @@ export function mobileOpration(core,screen,{version=()=>6,fallback,clock=Date.no
     if(message.main===true && !message.background && (!diagnostic || message.lookup && !message.send))
       command.mainWeChat=true
     if(allowCurrent && message.send && !diagnostic && !message.background)command.allowCurrentWeChat=true
+    plan.callbackId=message.callbackId
     plan.onReceipt=message.onReceipt
     const sent=dispatch(command,plan)
     if(sent)message.dispatched?.()

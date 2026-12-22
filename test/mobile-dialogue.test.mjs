@@ -100,7 +100,7 @@ test('同一句原文可以是聊天、独立屏操作或接管，模型是唯�
   const {plan}=await d.resolve(text)
   assert.equal(plan.goal,text)
   const {prepareScreen}=await import('../src/tools/mobile/screen.mjs')
-  assert.deepEqual(prepareScreen(plan,'id',assert.fail).command,{id:'id',app:'美团',adaptive:true,browse:true,nearby:true})
+  assert.deepEqual(prepareScreen(plan,'id',assert.fail).command,{id:'id',app:'美团',adaptive:true,browse:true})
   assert.equal((await d.resolve(text,{previous:{app:'计算器'}})).handoff.app,'计算器')
   assert.deepEqual(seen.map(s=>s.utterance),[text,text,text])
 })
@@ -392,4 +392,18 @@ test('主屏查找和发送绑定本轮明确指定的显示屏，后台和只�
       if(task.action==='lookup')assert.deepEqual(command.wechat,{to:task.to,lookup:true})
     }finally{core.close()}
   }
+})
+test('ASR spacing can reuse speech but cannot authorize a draft action or stall a final turn',async()=>{
+  const think=async(_,io)=>({answer:(await io.prefetch)?.content||'fresh'})
+  think.prepare=async()=>undefined
+  const d=mobileDialogue(null,{think,clock:()=>0})
+  async function run(message,text='讲个故事'){
+    think.prepare=async()=>message
+    const preview=d.prepare('讲个 故事',{active:[]},new AbortController(),()=>{})
+    return (await d.resolve(text,{preview})).answer
+  }
+  assert.equal(await run({content:'ready'}),'ready')
+  assert.equal(await run({content:'wrong'},'不讲故事'),'fresh')
+  assert.equal(await run({tool_calls:[{function:{name:'delegate'}}],content:'wrong'}),'fresh')
+  assert.equal(await run(new Promise(()=>{})),'fresh')
 })

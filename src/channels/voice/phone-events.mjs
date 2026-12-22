@@ -3,7 +3,7 @@ import {containsSecret,MASK} from '../../infrastructure/util.mjs'
 import {speechPause} from './barge.mjs'
 
 // Phone input, capability negotiation and reconnect events.
-export function bindPhone({phone,camera,call,record,silence,schedule,memory,notices,core,
+export function bindPhone({phone,camera,call,record,silence,schedule,memory,enqueue,core,
     jobs,commit,turnError,fail,agent,anticipate,cloud,barge,interrupt,send,wechat}){
   // Keep background reads separate from the live utterance and speech queue.
   const pendingReads=new Map()
@@ -51,8 +51,7 @@ export function bindPhone({phone,camera,call,record,silence,schedule,memory,noti
         call.inboxId=null
         if(!call.muted && !call.quiet){
           const safe=safePreview(content)
-          notices.push({privatePreview:true,literal:safe?content:'有一条通知含有隐私信息，我就不念了。'})
-          schedule()
+          enqueue({privatePreview:true,literal:safe?content:'有一条通知含有隐私信息，我就不念了。'})
         }
         return
       }
@@ -65,7 +64,7 @@ export function bindPhone({phone,camera,call,record,silence,schedule,memory,noti
       if (String(data)==='self-check:v1') call.selfCheckClient=true
       const report=/^screen-(verified|moved|result):([^:]+)/.exec(String(data))
       if(report){
-        if(core.event(String(data)) && report[1]==='result' && /^[a-f0-9-]{36}$/.test(report[2]))
+        if(core.event?.(String(data)) && report[1]==='result' && /^[a-f0-9-]{36}$/.test(report[2]))
           phone.send('receipt:'+report[2])
         return
       }
@@ -87,9 +86,10 @@ export function bindPhone({phone,camera,call,record,silence,schedule,memory,noti
     if (data.length) call.last=Date.now() // A quiet microphone still sends live PCM.
     if (data.length % 2 || data.length > 6400) return fail()
     if(data.length && !call.receivedAudio){call.receivedAudio=true;record('micFirst')}
-    if(agent?.prepare && call.duplex && call.turn && !call.turn.started && !call.turn.prepareAbort){
-      const paused=(call.turn.detectPause??=speechPause())(data)
-      if(paused && call.turn.partialText)void anticipate(call.turn,call.turn.partialText)
+    if(agent?.prepare && call.duplex && call.turn && !call.turn.started){
+      const paused=(call.turn.detectPause??=speechPause(memory.thread?140:220))(data)
+      const t=call.turn
+      if(paused && t.partialText && (!memory.thread||Date.now()-t.partialAt>=70))void anticipate(t,t.partialText)
     }
     if (cloud.bufferedAmount > 64000) return cloud.recover ? cloud.recover() : fail()
     if (call.duplex && call.headset && !call.muted && barge(data,!!(call.turn?.first || call.turn?.dialogue))) {

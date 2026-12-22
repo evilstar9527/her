@@ -1,3 +1,4 @@
+import {split,request} from '../../infrastructure/wire.mjs'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {clip,containsSecret,redact} from '../../infrastructure/util.mjs'
@@ -9,6 +10,7 @@ export function wantsFolo(text){
     !/不要|别查|不用|停止|取消|提醒我|如果|转发|发给|标为|标记|删除|退订|打开.{0,5}(?:手机|应用)/.test(text)
 }
 export async function query(args,signal){
+  if(split)return request('execution','folo',[args],{ms:8500,signal})
   if(process.env.HER_OFFLINE==='1')throw Error('offline')
   const {stdout}=await run('folo',['--format','json',...args],{timeout:6500,maxBuffer:8*1024*1024,signal})
   const result=JSON.parse(stdout)

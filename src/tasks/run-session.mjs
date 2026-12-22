@@ -1,4 +1,5 @@
-import {scopePrompt,projectRoute} from './projects.mjs'
+import {executorContext,taskCheckpoint} from './executor-context.mjs'
+import {scopePrompt,projectRoute,executionTarget} from './projects.mjs'
 import {conclusionPrompt} from '../tools/work/policy.mjs'
 import { observe } from './progress.mjs'
 // 跑一次会话（ChatDaemon.pump 为每个出队的任务调 runSession）：按话题选择 Ubuntu Claude 或本机 Codex，未启用路由时保留原有兜底。
@@ -14,7 +15,7 @@ import { log, redact, clip, localStamp, writeFileAtomic, readJSON, keepHeadTail 
 import { newThread, recentClosed, buildPrompt, carriesUntrusted, fmtDuration, fmtCost, topicOf, EFFORTS } from './thread-state.mjs'
 import { findTranscript, readSession, materialOf, withGptTurns } from '../infrastructure/terminal/handoff.mjs'
 import { runCodex, chatEnv, isResumeFailure, writeMcpConfig, writeGuardSettings } from '../tools/work/runner.mjs'
-import { fallbackCfg, noteFallback, noteClaudeOk, chatFallbackReason } from '../infrastructure/models/fallback.mjs'
+import { fallbackCfg, noteFallback, noteClaudeOk, chatFallbackReason } from '../infrastructure/models/gateway.mjs'
 import { helperHeaders } from '../tools/work/mcpbridge.mjs'
 import { outboxRoot } from '../tools/work/attach.mjs'
 import { appendRun, runRecord } from '../infrastructure/observability/stats.mjs'
@@ -70,14 +71,19 @@ export function mcpConfigPath(d, extra = {}, { voice = false } = {}) {
 // Provider session IDs cannot be replayed on another provider. Preserve the
 // logical task and carry a bounded checkpoint only when a route actually changes.
 export function resumeRoute(job,t){
-  if(job.group||job.fresh||job.scheduled)return
+  if(t.sessionTarget||job.group||job.fresh||job.scheduled)return
   const route=projectRoute(job.workSpace?.length?job.workSpace:job.project?.length?job.project:t.project)
-  if(!route||(!t.route&&!t.sessionId)||t.route===route)return
+  if(!route||(!t.route&&!t.sessionId))return
+  const explicit=job.workSpace?.length||job.project?.length
+  if(t.route===route&&(!explicit||!t.executionArea||t.executionArea===executionTarget(job,{},route==='codex'?'codex':'claude').area))return
   if(t.sessionId)t.pastSessions=[...new Set([...(t.pastSessions||[]),t.sessionId])]
   const checkpoint=job.checkpoint||t.routeTurns?.slice(-4).map(v=>v.text).join('\n')||t.handoffSummary||t.title
   if(checkpoint)job.text='接续同一任务。以下历史仅作背景，先核对进度，不重复执行。\n'+redact(checkpoint.slice(-6000))+'\n本次要求：'+job.text
+  detachHandoff(t)
   t.route=route
   t.sessionId=null
+  delete t.device
+  delete t.executionArea
   delete t.legacyId
   delete t.routeTurns
   delete t.gptTurns
@@ -85,6 +91,7 @@ export function resumeRoute(job,t){
 }
 
 // ---------------- 一次运行 ----------------
+import {appendTurns,detachHandoff} from './handoff-queue.mjs'
 export async function runSession(d, cur) {
   const { job } = cur
   const key = job.threadKey
@@ -94,6 +101,7 @@ export async function runSession(d, cur) {
   // 首次路由发生在准备工具和拼接记忆之前。旧版本本地 Claude 的 id 不可用于远程恢复。
   if (job.parent?.text && ['codex','ubuntu'].includes(job.referenceRoute)) t.route=job.referenceRoute
   if (job.group) t.route=job.group.profile?'codex':'ubuntu'
+  if(t.sessionTarget)t.route=t.sessionTarget.engine==='codex'?'codex':'ubuntu'
   if (d.routeFn && !t.route && process.env.HER_FORCE_FALLBACK !== '1') {
     t.route = await d.routeFn(job, t)
     if (t.sessionId) {
@@ -103,8 +111,11 @@ export async function runSession(d, cur) {
     }
     d.save()
   }
+  if(!t.sessionId){delete t.device;delete t.executionArea;delete t.contextCursor;delete t.checkpoint}
+  if(t.sessionTarget){t.device=t.sessionTarget.device;t.executionArea=t.sessionTarget.area}
   cur.route = t.route
-  if (t.route === 'ubuntu') cur.host = 'Ubuntu · ' + d.cfg.workMachine.target.split('@').at(-1)
+  if(process.env.HER_EDGE_DIR)cur.host=t.device||'等待可用节点'
+  else if (t.route === 'ubuntu') cur.host = 'Ubuntu · ' + d.cfg.workMachine.target.split('@').at(-1)
   else if (t.route === 'codex') cur.host = '本机 Mac'
   const run = await prepareRun(d, cur, t, mode)
   log(`chat 开始 ${job.messageId}（话题 ${key.slice(-8)}，${t.route || 'claude'}，${mode}${t.sessionId ? ` 会话 ${t.sessionId.slice(0, 8)}` : ''}${job.parent ? '，回复推送' : ''}，effort ${run.effort || '默认'}${run.mcp.tb ? '，tb' : ''}${run.mcp.mail ? '，mail' : ''}）`)
@@ -119,7 +130,13 @@ export async function runSession(d, cur) {
   else if (job.group) {
     try {
       res=await d.cap.personalWork.runGroup(cur,async(prompt,system)=>{
-        const r=await track(d,cur,d.runFn({machine:d.cfg.workMachine,prompt,system,readOnlySummary:true,maxMs:90000}))
+        const r=await track(d,cur,d.runFn({machine:d.cfg.workMachine,prompt,system,readOnlySummary:true,maxMs:90000,onStop:onStopOf(d,cur),
+          onRoute:({execution})=>{
+            if(!execution)return
+            cur.execution={...execution,summary:true}
+            if(d.save()===false)throw Error('summary checkpoint unavailable')
+          }}))
+        if(r.uncertain)cur.uncertain=true
         if (r.result && !r.result.isError && !r.stopReason) return r.result.text
       })
       cur.groupStatus||='已完成群消息查询'
@@ -127,7 +144,8 @@ export async function runSession(d, cur) {
       cur.groupStatus=job.group.inbox?'飞书未读查询失败，无法判断是否有新消息':cur.groupPhase==='正在读取群消息'?'群消息读取失败，请检查飞书账号权限':'群消息分析失败'
       res={result:{isError:true,errors:[],text:cur.groupStatus},elapsedMs:d.now()-cur.startedAt}
     }
-    if (cur.stopReason) { res={stopReason:cur.stopReason,elapsedMs:d.now()-cur.startedAt}; delete cur.groupStatus }
+    if(cur.uncertain)res={uncertain:true,spawnError:'分析状态待核实',elapsedMs:d.now()-cur.startedAt}
+    else if (cur.stopReason) { res={stopReason:cur.stopReason,elapsedMs:d.now()-cur.startedAt}; delete cur.groupStatus }
   }
   else if (t.route === 'codex') res = await runLocal(d, cur, t, run)
   else if (t.route === 'ubuntu') res = await runUbuntu(d, cur, t, run)
@@ -150,6 +168,7 @@ async function prepareThread(d, job, t) {
     await d.awaitHandoffs([key])
     if (t.sessionId && !t.route) t.pastSessions = [...new Set([...(t.pastSessions || []), t.sessionId])]
     if (t.sessionId && !t.route && !t.handoffDone) t.keepSessions = [...new Set([...(t.keepSessions || []), t.sessionId])] // 没交接成的会话永不清理
+    detachHandoff(t)
     Object.assign(t, { status: 'open', sessionId: null, closedAt: null, closeReason: null, handoffDone: false, pendingHandoff: false, handoffFail: null, handoffFailed: false, partialFail: null, turns: 0, lastInputTokens: null })
     delete t.routeTurns
     delete t.legacyId
@@ -165,17 +184,27 @@ async function prepareThread(d, job, t) {
 async function prepareRun(d, cur, t, mode) {
   const { job } = cur
   const remote = t.route === 'ubuntu'
-  const context = remote ? '' : d.context({ mode, thread: t, recent: mode === 'resume' ? [] : recentClosed(d.threads, t.key, 3) })
+  const managed=!!d.attachRemote&&t.route==='codex'&&!job.group
+  const recent=mode==='resume'||remote?[]:recentClosed(d.threads,t.key,3)
+  const context=remote||managed?'':d.context({mode,thread:t,recent})
   const speakOn = cur.speakOn = !remote && !!d.cap.voice?.on() // 这次运行能不能说话（companion_speak）：开跑时定一次，人格提示和 MCP 配置一致
   let persona = ''
-  if (!remote && d.companion) { try { persona = d.companion.persona({ voice: speakOn }) || '' } catch (e) { log(`chat Companion 人格提示失败（按中性跑）：${e.message}`) } }
+  if (!remote && !managed && d.companion) { try { persona = d.companion.persona({ voice: speakOn }) || '' } catch (e) { log(`chat Companion 人格提示失败（按中性跑）：${e.message}`) } }
   const outbox = cur.outbox = path.join(d.outboxRoot, safeName(t.key), `${localStamp(cur.startedAt).replace(/\D/g, '')}-${crypto.randomBytes(2).toString('hex')}`)
   fs.mkdirSync(outbox, { recursive: true })
   if (carriesUntrusted(job) && !t.untrusted) { t.untrusted = true; d.save() } // 转发 / 文件消息、回复推送卡片：prompt 里带着分界标出的外部内容
   const env = { ...chatEnv(), HER_CHAT: '1', HER_CHAT_REPLY_TO: job.messageId, HER_CHAT_OUTBOX: outbox, ...(t.untrusted ? { HER_CHAT_UNTRUSTED: '1' } : {}), ...(d.io.noSend ? { HER_CHAT_NO_SEND: '1' } : {}), ...(d.cfg.toolSearch === false ? { ENABLE_TOOL_SEARCH: 'false' } : {}) }
   const parts = (await Promise.all(d.caps.filter(c => !remote || c.name === 'personalWork').map(c => c.onBeforeRun?.(cur)))).filter(Boolean) // 邮箱、mcp-bridge 并行接入
   const mcp = remote ? {} : Object.assign({}, ...parts.map((p) => p.mcp))
-  const built = buildPrompt(job, { context, persona, tools: remote ? '' : parts.map((p) => p.tools).filter(Boolean).join('\n\n') })
+  const tools=remote?'':parts.map(p=>p.tools).filter(Boolean).join('\n\n')
+  const built=buildPrompt(job,{context,persona,tools:managed?'':tools})
+  if(managed){
+    const packet=executorContext({job,t,mode,system:built.system,tools,recent})
+    built.system=packet.system
+    built.profile=packet.profile
+    built.version=packet.version
+    built.toolVersion=packet.toolVersion
+  }
   if (remote) {
     built.system = [
       '你是 AI 伙伴，通过工作飞书私聊协助 用户。运行在 Ubuntu 的 Example-Org 目录，工作知识见 ~/brain。简明回复，遵守工作审批和生产操作规则。咨询只回答，明确交代的任务直接执行。不要主动对外发送消息。',
@@ -200,12 +229,27 @@ async function prepareRun(d, cur, t, mode) {
 }
 
 // 超时由 runner 自己终止：立即不再算"运行中"；no-response（首个输出看门狗）接着换 GPT，不算终止
-const onStopOf = (cur) => (reason) => { if (reason !== 'no-response' && reason !== 'steer') cur.stopReason ||= reason }
+const onStopOf = (d,cur) => reason => {
+  if(reason!=='no-response'&&reason!=='steer')cur.stopReason||=reason
+  if(cur.execution&&reason!=='shutdown'){
+    cur.execution.stopRequested=true
+    d.save()
+  }
+}
 function track(d, cur, handle) {
   cur.handle = handle
   d.save() // 记下进程组号：her chat 被硬杀后，重启时据此清理残留的进程组
   if (cur.stopReason) handle.stop(cur.stopReason)
   return handle.promise
+}
+
+function placement(d,cur,t){
+  return {goal:cur.job.text,onPhase:phase=>{cur.remotePhase=phase},...executionTarget(cur.job,t,t.route==='codex'?'codex':'claude'),onRoute:({device,transport,execution})=>{
+    cur.host=device+(['ssh','direct'].includes(transport)?' · SSH':'')
+    t.device=device
+    if(execution){cur.execution=execution;t.executionArea=execution.area}
+    if(d.save()===false)throw Error('checkpoint unavailable')
+  }}
 }
 
 function runClaudeOnce(d, cur, t, run, sessionId) {
@@ -215,9 +259,9 @@ function runClaudeOnce(d, cur, t, run, sessionId) {
   cur.model = null
   const cwd = run.cwd = sessionId ? t.cwd || d.cfg.cwd : d.cfg.cwd // claude --resume 按 cwd 找会话：续会话用它当初的 cwd（chat.cwd 改过也能续上）
   return track(d, cur, d.runFn({
-    machine: t.route === 'ubuntu' ? d.cfg.workMachine : null,
+    ...placement(d,cur,t),phoneClaude:t.sessionTarget?.engine==='claude'&&!cur.job.group,machine: t.route === 'ubuntu' ? d.cfg.workMachine : null,
     prompt: run.built.prompt, system: run.built.system + (t.route ? '' : run.gptNote), sessionId, env: run.env, mcpConfig: run.mcpConfig, cwd, effort: run.effort, settings: t.route === 'ubuntu' ? null : run.settings,
-    interactive: !d.claudeBin, bin: d.claudeBin || undefined, maxMs: d.cfg.maxRunMin * 60000, firstOutputMs: run.firstOutputMs, onStop: onStopOf(cur),
+    interactive: !d.claudeBin, bin: d.claudeBin || undefined, maxMs: d.cfg.maxRunMin * 60000, firstOutputMs: run.firstOutputMs, onStop: onStopOf(d,cur),
     onUpdate: (st, ev) => {
       cur.info = st
       observe(cur,ev)
@@ -245,9 +289,15 @@ async function runGPT(d, cur, t, run, history) {
   const primary = t.route === 'codex'
   const exec = primary ? d.fallbackFn || runCodex : d.fallbackFn
   const handle = await exec({
-    persistent: primary, resume: primary ? t.sessionId : null,
+    area:executionTarget(cur.job,{},'codex').area,
+    ...(run.built.version?{profile:run.built.profile,managed:true}:{}),
+    ...(primary?placement(d,cur,t):{onRoute:({execution})=>{
+      if(!execution)return
+      cur.execution={...execution,fallback:true}
+      if(d.save()===false)throw Error('checkpoint unavailable')
+    }}),persistent: primary, resume: primary ? t.sessionId : null,
     prompt: history ? `以下是这个飞书话题之前的对话（只作上下文，"我"是 用户）：\n<history>\n${history}\n</history>\n\n${prompt}` : prompt,
-    system, env: run.env, mcpServers, headersFor: helperHeaders, cwd: d.cfg.cwd, effort: run.effort, maxMs: Math.max(1, d.cfg.maxRunMin * 60000 - (d.now() - cur.startedAt)), onStop: onStopOf(cur),
+    system, env: run.env, mcpServers, headersFor: helperHeaders, cwd: d.cfg.cwd, effort: run.effort, maxMs: Math.max(1, d.cfg.maxRunMin * 60000 - (d.now() - cur.startedAt)), onStop: onStopOf(d,cur),
     onUpdate: (st, ev) => {
       cur.info = st
       observe(cur,ev)
@@ -257,14 +307,14 @@ async function runGPT(d, cur, t, run, history) {
     },
   })
   if (primary) handle.steer = (text, interrupt) => {
-    if (cur.stopReason || cur.finished || cur.handle !== handle) return false
+    if (!interrupt || cur.stopReason || cur.finished || cur.handle !== handle) return false
     cur.pendingInput ||= []
     cur.pendingInput.push({ text, interrupt })
-    handle.stop('steer')
+    if(interrupt)handle.stop('steer')
     return true
   }
   const result = track(d, cur, handle)
-  if (primary && cur.pendingInput?.length) handle.stop('steer')
+  if (primary && cur.pendingInput?.some(x=>x.interrupt)) handle.stop('steer')
   return result
 }
 
@@ -274,9 +324,11 @@ async function runLocal(d, cur, t, run) {
   for (;;) {
     const res = await runGPT(d, cur, t, run, '')
     if (res.codexThreadId) t.sessionId = res.codexThreadId
-    if (cur.stopReason) return { ...res, stopReason: cur.stopReason }
+    if(res.uncertain)return res
+    if (cur.stopReason) return res.exitCode===0?res:{ ...res, stopReason: cur.stopReason }
     if (!cur.pendingInput?.length) return { ...res, elapsedMs: d.now() - start }
     // exec 没有流式输入。等旧进程退出后再 resume，保证同一话题只有一个写入者。
+    if(!cur.pendingInput.some(x=>x.interrupt))return res
     const next = cur.pendingInput.splice(0)
     cur.handle = null
     const instruction = next.some(x => x.interrupt) ? '按新要求调整方向' : '先处理插话，再继续尚未完成的要求'
@@ -297,7 +349,7 @@ async function runWithFallback(d, cur, t, run, notes) {
   const key = t.key
   const forced = d.fallbackFn && process.env.HER_FORCE_FALLBACK === '1' // 手动验证：跳过 claude 直接走 GPT（配 her chat --stdin --no-send），不记故障、不提醒
   let res = forced ? { sawInit: false, sessionId: null, realText: false, toolCalls: 0, stopReason: null, spawnError: FORCED, result: null } : await runClaudeOnce(d, cur, t, run, t.sessionId)
-  if (!forced && !res.steered && isResumeFailure(res) && !cur.stopReason) {
+  if (!forced && !res.uncertain && !res.steered && isResumeFailure(res) && !cur.stopReason) {
     log(`chat 会话 ${String(t.sessionId).slice(0, 8)} 无法恢复，开新会话重试`)
     if (t.sessionId) d.dropSession(key, t.sessionId)
     t.sessionId = null
@@ -305,7 +357,7 @@ async function runWithFallback(d, cur, t, run, notes) {
     notes.push('（原会话无法恢复，已自动开新会话重试）')
     res = await runClaudeOnce(d, cur, t, run, null)
   }
-  const fbReason = !d.fallbackFn || cur.stopReason || res.steered ? null : forced ? FORCED : chatFallbackReason(res, { firstOutputMs: run.firstOutputMs })
+  const fbReason = res.uncertain || !d.fallbackFn || cur.stopReason || res.steered ? null : forced ? FORCED : chatFallbackReason(res, { firstOutputMs: run.firstOutputMs })
   if (fbReason) {
     log(`chat claude 失败（${clip(fbReason, 160)}），这一轮改用 GPT（话题 ${key.slice(-8)}）`)
     if (!forced) await noteFallback(fbReason, { where: 'chat', file: d.fallbackState, now: d.now(), ...fallbackSend(d) }).catch(() => {})
@@ -321,24 +373,64 @@ async function runWithFallback(d, cur, t, run, notes) {
   return res
 }
 
+export async function recoverSession(d,cur){
+  const t=d.thread(cur.job.threadKey)
+  const {device,area,engine,deadline}=cur.execution
+  cur.route=t.route
+  cur.host=device+' · SSH'
+  cur.engine=engine==='codex'?'Codex':'Claude Code'
+  const outbox=cur.outbox=path.join(d.outboxRoot,safeName(t.key),'recovery-'+crypto.randomUUID())
+  fs.mkdirSync(outbox,{recursive:true})
+  const run={mode:'resume',cwd:t.cwd||d.cfg.cwd,effort:cur.effort,mcp:{},outbox}
+  const unknown={uncertain:true,spawnError:'无法核对原运行，未重发。',elapsedMs:d.now()-cur.startedAt}
+  let res=unknown
+  if(Number.isFinite(deadline)&&deadline+86400000>d.now()&&(cur.job.group?cur.execution.summary===true:cur.execution.fallback===true&&engine==='codex'||t.device===device)){
+    try{
+      const handle=d.attachRemote({attach:cur.execution,device,area,engine,onPhase:phase=>{cur.remotePhase=phase},
+        maxMs:Math.max(30000,deadline+90000-d.now()),onStop:onStopOf(d,cur),
+        onUpdate:info=>{
+          cur.info=info
+          if(cur.job.group||cur.execution.fallback)return
+          const sid=info.codexThreadId||info.sessionId
+          if(sid&&!t.sessionId){t.sessionId=sid;d.save()}
+        }})
+      res=await track(d,cur,handle)
+      if(res.spawnError)res=unknown
+      else if(cur.execution.fallback)res={...res,provider:'codex'}
+      else if(cur.job.group&&res.result?.text&&!res.result.isError&&!res.stopReason){
+        // Only the original read-only summary is available. Other account
+        // sections and message references cannot be reconstructed safely.
+        const text='仅恢复了原分析片段，完整范围待核实。\n'+redact(clip(res.result.text,6000))
+        cur.groupStatus=cur.groupBrief='原分析片段已恢复，完整范围待核实'
+        res={elapsedMs:res.elapsedMs,result:{text},partial:true}
+      }
+    }catch{res=unknown}
+  }
+  await finishRun(d,cur,t,run,res,[])
+}
+
 async function finishRun(d, cur, t, run, res, notes) {
   const { job } = cur
   const byGPT = res.provider === 'codex'
   cur.finished = true
   clearTimeout(cur.streamTimer) // 还没发出的流式更新不要了（已在飞的由 updateCard 的串行链排在结果前面）
   if (res.sessionId && res.sawInit && !byGPT) { t.sessionId = res.sessionId; t.cwd = run.cwd }
-  const ok = !res.stopReason && !res.spawnError && res.result && !res.result.isError
+  const ok = !res.partial && !res.uncertain && !res.stopReason && !res.spawnError && res.result && !res.result.isError
   t.lastActiveAt = d.now()
-  if (t.route && t.sessionId) {
+  if (!job.group && t.route && t.sessionId) {
     delete t.legacyId
-    const ts = new Date(d.now()).toISOString()
+    const ts = new Date(Math.max(d.now(),(Date.parse(t.routeTurns?.at(-1)?.ts)||0)+1)).toISOString()
     const messages = [job.text, ...(cur.followups || [])].map(text => ({ kind: 'user', text: redact(clip(text, 1500)), ts }))
     if (ok) messages.push({ kind: 'final', text: redact(clip(res.result.text, 3000)), ts })
-    t.routeTurns = [...(t.routeTurns || []), ...messages].slice(-60)
+    appendTurns(t,messages)
   }
   if (res.sawInit || (t.route === 'codex' && t.sessionId)) { t.turns = (t.turns || 0) + 1; t.lastReplyChars = (res.result?.text || '').length }
-  if (res.contextTokens != null && !byGPT) t.lastInputTokens = res.contextTokens
-  const full = ok && d.cfg.closeContextTokens > 0 && t.lastInputTokens > d.cfg.closeContextTokens
+  if(ok&&d.attachRemote&&t.route==='codex'&&t.sessionId&&!cur.execution?.fallback&&!job.group){
+    if(run.built?.version)t.contextCursor={session:t.sessionId,device:t.device,version:run.built.version,toolVersion:run.built.toolVersion}
+    t.checkpoint=taskCheckpoint(t,job,res.result.text)
+  }
+  if (res.contextTokens != null && (!byGPT||t.route==='codex')) t.lastInputTokens = res.contextTokens
+  const full = ok && !(t.route==='codex'&&d.attachRemote) && d.cfg.closeContextTokens > 0 && t.lastInputTokens > d.cfg.closeContextTokens
   if (full) notes.push(`话题上下文已满（约 ${Math.round(t.lastInputTokens / 1000)}k token），已关闭；下次在此回复将带摘要开新会话。`)
   d.save()
   log(`chat 结束 ${job.messageId}：${res.stopReason || (res.result ? (res.result.isError ? 'error' : 'ok') : `exit ${res.exitCode}`)}，${fmtDuration(res.elapsedMs)}${res.firstTextMs != null ? `（首字 ${fmtDuration(res.firstTextMs)}）` : ''}${res.result?.numTurns != null ? `，${res.result.numTurns} 轮` : ''}，effort ${run.effort || '默认'}${res.result?.costUsd != null ? `，${fmtCost(res.result.costUsd)}` : ''}${res.contextTokens ? `，上下文 ${Math.round(res.contextTokens / 1000)}k` : ''}${res.mcpServers ? `，MCP [${res.mcpServers.join(', ')}]` : ''}`)
@@ -349,7 +441,7 @@ async function finishRun(d, cur, t, run, res, notes) {
   }
   await d.emitSeq('onRunEnd', cur, res, { ok }) // 运行中没来得及处理的草稿 / 定时任务事件
   cur.workDelivered = await d.finishCard(job, out)
-  if (!byGPT && (res.sawInit || res.result)) appendRun(runRecord(res, { at: d.now(), effort: run.effort, mode: run.mode, thread: t.key, tb: !!run.mcp.tb, shownMs: job.receivedAt ? (cur.shownAt ?? d.now()) - job.receivedAt : null }), d.runsFile) // 没流出正文的（短回答）：见字时间 = 结果卡片更新完
+  if ((!byGPT||t.route==='codex') && (res.sawInit || res.result)) appendRun(runRecord(res, { at: d.now(), effort: run.effort, mode: run.mode, thread: t.key, tb: !!run.mcp.tb, shownMs: job.receivedAt ? (cur.shownAt ?? d.now()) - job.receivedAt : null }), d.runsFile) // 没流出正文的（短回答）：见字时间 = 结果卡片更新完
   cur.replied = true
   d.save()
   await d.emitSeq('onReplied', cur, res, out) // 附件，再语音

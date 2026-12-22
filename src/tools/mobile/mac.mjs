@@ -3,33 +3,35 @@ import {execFile} from 'node:child_process'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {containsSecret,MASK,clip,redact} from '../../infrastructure/util.mjs'
-import {appKey} from './app-pages.mjs'
+import {appKey,namedApps,supports} from './app-pages.mjs'
+import {defaultApps} from './routines.mjs'
 
-function nearbyMeal(goal){
-  const s=goal.replace(/[，,。！!？?\s]/g,'').replace(/^(?:助手|companion)/i,'')
-  if(!/附近|外卖|美团/.test(s) || !/想吃|好吃|外卖|美团/.test(s) || /B站|小红书|京东|微信|然后|顺便|接着|并且|再去|酒店|电影|门票|药店/i.test(s))return
-  const found=/^(?:我想吃(.{1,20}?)了)?(?:请|麻烦)?(?:帮我|给我)?(?:用|在|去)?(?:美团(?:上)?)?(?:搜一搜|搜一下|搜索|搜|找一下|找找|找|推荐一下|推荐)(?:附近)?(?:的)?(?:既|又|好吃|便宜|实惠|性价比高|好评|且)*(?:的)?([\p{L}0-9]{1,24}?)(?:的)?(?:外卖)?(?:(?:给我|帮我)?推荐(?:一下|几家)?)?$/u.exec(s)
+function nearbyMeal(goal,app,request){
+  const s=request.replace(/[，,。！!？?\s]/g,'').replace(/^(?:助手|companion)/i,'')
+  if(!/附近|外卖/.test(s) || !/想吃|好吃|外卖/.test(s) || /然后|顺便|接着|并且/.test(s))return
+  const found=/^(?:我想吃(.{1,20}?)了)?(?:请|麻烦)?(?:帮我|给我)?(?:用|在|去)?上?(?:搜一搜|搜一下|搜索|搜|找一下|找找|找|推荐一下|推荐)(?:附近)?(?:的)?(?:既|又|好吃|便宜|实惠|性价比高|好评|且)*(?:的)?([\p{L}0-9]{1,24}?)(?:的)?(?:外卖)?(?:(?:给我|帮我)?推荐(?:一下|几家)?)?$/u.exec(s)
   if(!found || (found[1] && found[1]!==found[2]) || /^(?:附近|美食|店铺|商家|外卖|好吃的|吃的|推荐|有什么)$/.test(found[2]))return
-  return {app:'美团',topic:found[2],goal,mealSearch:true}
+  return {app:app||defaultApps.delivery,topic:found[2],goal,structuredSearch:true}
 }
 
 export function readRequest(text){
   if(!text || text.length>120 || containsSecret(text) || text.includes(MASK))return
-  if(/^(?:请|帮我|请帮我)?(?:看看|查看|看一下)(?:B站|哔哩哔哩)(?:的)?音乐收藏夹(?:里(?:的|有)?(?:哪些|什么)?(?:曲目|歌|音乐))?[。？?]?$/i.test(text))
-    return {app:'哔哩哔哩',goal:text,phoneOnly:true}
-  const creator=creatorRequest(text)
+  const names=namedApps(text)
+  if(names.length>1)return
+  const app=names.length?appKey(names[0]):undefined
+  const request=text.replace(names[0]??'','')
+  if(app && /^(?:请|帮我|请帮我)?(?:看看|查看|看一下)(?:的)?(?:音乐)?收藏夹(?:里(?:的|有)?(?:哪些|什么)?(?:曲目|歌|音乐))?[。？?]?$/.test(request))
+    return {app,goal:text,phoneOnly:true}
+  const creator=creatorRequest(text,request,app)
   if(creator)return creator
   if(
     /取消|不用|不要|别|先不|不想|暂停|停止|如果|假如|提醒|比如|他说|怎么操作|如何|主屏|接管|独立屏|手机上|打开|登录|回复|发送|转发|关注|点赞|收藏|投币|私信|消息|通知|未读|购物车|加购|结算|下单|支付|付款|帮我点|播放|听歌|[“”「」<>]|https?:/i.test(text))return
-  const meal=nearbyMeal(text)
+  const meal=nearbyMeal(text,app,request)
   if(meal)return meal
-  const names=text.match(/小红书|美团|哔哩哔哩|b站|bilibili/ig)
-  if(names?.length!==1)return
-  const app=appKey(names[0])
+  if(!supports(app,'publicRead'))return
   const s=text.replace(/[，,。！!？?\s]/g,'').replace(/^(?:助手|companion)/i,'')
-  if(!/^(?:请|麻烦)?(?:帮我|给我|我想)?(?:在|用|去|查|看|搜|找|浏览|推荐|小红书|美团|哔哩哔哩|b站|bilibili)/i.test(s))return
+  if(!s.startsWith(names[0]) && !/^(?:请|麻烦)?(?:帮我|给我|我想)?(?:在|用|去|查|看|搜|找|浏览|推荐)/i.test(s))return
   if(!/看看|看一下|看下|查|搜索|搜一搜|搜|找|浏览|推荐|热门|有什么|有哪些|附近|热榜/.test(s))return
-  if(app==='美团' && !/附近|外卖|商家|店铺|餐厅|美食|吃的|吃什么|搜|找/.test(s))return
   const topic=s.replace(names[0],'').replace(/^(?:(?:请|麻烦|帮我|给我|我想|上面|上|里面|里|在|去|用|的|看看|看下|看一下|浏览|查一下|查查|查|搜一搜|搜索|搜一下|搜|找一下|找找|找|推荐一下|推荐|有没有|有什么|有哪些|附近|几个|一些|一下|最近|今天))+/,'')
     .replace(/(?:的|相关|热门|热榜|推荐|首页|视频|笔记|资讯|内容|外卖|商家|店铺|餐厅|好吃的|吃的|吃什么|美食|吧|吗|呢)+$/,'')
   if(topic.length>40 || /[\p{C}]/u.test(topic))return

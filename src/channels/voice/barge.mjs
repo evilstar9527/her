@@ -38,7 +38,7 @@ export function bargeDetector() {
 }
 
 // A pause can trigger inference only. The ASR final still owns the turn.
-export function speechPause(){
+export function speechPause(threshold=220){
   let peak=0,quietMs=0
   return pcm=>{
     if(!pcm.length || pcm.length%2)return false
@@ -47,6 +47,6 @@ export function speechPause(){
     const level=Math.sqrt(2*energy/pcm.length)
     peak=Math.max(peak*.985,level)
     quietMs=level<Math.max(160,peak*.12)?quietMs+pcm.length/32:0
-    return quietMs>=220
+    return quietMs>=threshold
   }
 }

@@ -1,3 +1,4 @@
+import {stateText} from '../infrastructure/storage/state.mjs'
 // 一次性跟进。只保存描述和检查条件，不保存可执行指令。gate 负责检查和交付。
 import fs from 'node:fs'
 import path from 'node:path'
@@ -11,11 +12,11 @@ const open = x => ['open', 'waiting'].includes(x.status)
 const labels = { open: '待跟进', waiting: '已询问，等反馈', done: '已完成', cancel: '已取消' }
 const kinds = { watch: '关注', promise: 'Companion 承诺', mine: '我的承诺' }
 export function readFollow(file = FOLLOW_FILE) {
-  try {
-    const db = JSON.parse(fs.readFileSync(file, 'utf8'))
-    if (!Array.isArray(db.items) || !Number.isSafeInteger(db.next)) throw Error('跟进记录格式异常')
-    return db
-  } catch (e) { if (e.code === 'ENOENT') return { next: 1, items: [] }; throw e }
+  const raw=stateText(file)
+  if(raw==null)return {next:1,items:[]}
+  const db=JSON.parse(raw)
+  if(!Array.isArray(db.items)||!Number.isSafeInteger(db.next))throw Error('跟进记录格式异常')
+  return db
 }
 
 export function changeFollow(fn, file = FOLLOW_FILE) {

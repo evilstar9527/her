@@ -9,14 +9,14 @@ import {appKey} from './app-pages.mjs'
 import {prepareScreen,stepHandler} from './screen.mjs'
 
 const stopped=()=>({op:'stop',summary:'手机任务已中断，结果未核实。'})
-const launch=()=>fork(new URL('./worker.mjs',import.meta.url),[],{
-  env:Object.fromEntries(['PATH','HOME','TMPDIR','LANG','TZ','HER_HOME','HER_BRAIN','HER_OFFLINE',
+export const launchPage=()=>fork(new URL('./worker.mjs',import.meta.url),[],{
+  env:Object.fromEntries(['PATH','HOME','HER_EDGE_DIR','TMPDIR','LANG','TZ','HER_HOME','HER_BRAIN','HER_OFFLINE',
     'DEEPSEEK_API_KEY',config.gate.bailian.env].filter(k=>process.env[k]!=null).map(k=>[k,process.env[k]])),
   execArgv:['--max-old-space-size=128'],stdio:['ignore','ignore','ignore','ipc']
 })
 
 // At most one outstanding step per page. Never replay an action on worker loss.
-export function mobileRuntime(dir,{spawn=launch,practice=()=>undefined,choices=()=>[],metric=()=>{},onReplan=()=>{},onFailure=()=>{}}={}){
+export function mobileRuntime(dir,{spawn=launchPage,practice=()=>undefined,choices=()=>[],metric=()=>{},onReplan=()=>{},onFailure=()=>{}}={}){
   const pages=new Map(),index=directory(dir)
   let guard
   function open(key,timeout,onTitle){
@@ -81,25 +81,19 @@ export function mobileRuntime(dir,{spawn=launch,practice=()=>undefined,choices=(
     })
     const page={close,post,request(op,payload){
       if(pending || ended)return Promise.resolve(null)
-      page.native=op==='step'?deviceSteps(page.plan,payload.nativePath):[]
-      if(page.trail && op==='step'){
-        const {from,results}=payload.trail||{}
-        // The remote tap arrived at the first replay source, not the
-        // final frame after the phone completed its own navigation.
-        const first=Array.isArray(results) && results.find(r=>page.offered.has(r?.from))
-        page.trail.see(first?.from??from,payload.skipped)
-        if(Array.isArray(results))for(const r of results){
-          if(!page.offered.delete(r?.from))continue
-          page.trail.report(r.from,r.ok===true)
-          if(r.ok===true && Number.isSafeInteger(r.ms) && r.ms>=0)page.native.push({cached:true,ms:r.ms,rejoined:r.rejoined===true})
-        }
-      }
-      for(const row of page.native){
-        if(row.cached)phoneHits++
-        try{metric('device',row.ms)}catch{}
-      }
+      page.native=[]
       if(page.trail && op==='step'){
         const {trail,...rest}=payload
+        const steps=deviceSteps(page.offered,trail?.results,trail?.from)
+        // The previous planner tap led to the first replay source.
+        page.trail.see(steps[0]?.from??trail?.from,payload.skipped)
+        for(const row of steps){
+          page.trail.report(row.from,row.ok)
+          if(!row.ok)break
+          page.native.push(row)
+          phoneHits++
+          try{metric('device',row.ms)}catch{}
+        }
         payload={...rest,recovery:recovery(page.trail.edges,trail,payload.nodes)}
       }
       page.delta=page.trail?.drain()
@@ -129,10 +123,10 @@ export function mobileRuntime(dir,{spawn=launch,practice=()=>undefined,choices=(
     const hints=command.baseline?[]:choices(app,plan.goal)
     const page=open(command.id,timeout+5000,playerReady)
     page.app=app
-    if(plan.objective && !plan.diagnostic){
+    if(plan.objective && !plan.diagnostic && !plan.arm){
       if(!command.baseline)payload.practice=practice(plan.app)
       payload.familiar=index.list(app).filter(r=>r.kind!=='contact')
-      if(command.browse && !plan.resume && !command.openOnly && !command.searchTerm){
+      if(command.browse && !plan.resume && !command.openOnly){
         const records=durable?history():[]
         const options=durable?candidates(dir,app,plan,records):[]
         const scope={runId:command.id,...(plan.query?{search:true}:{})}
@@ -147,13 +141,10 @@ export function mobileRuntime(dir,{spawn=launch,practice=()=>undefined,choices=(
             options.push({fresh:true,description:{navigation:['从独立屏重新打开应用首页'],fresh:true,
               changedPurpose:reads[0]?.search===false,previousFailed:!!prior && prior.state!=='verified'}})
         }
-        const folders=payload.familiar.filter(r=>r.kind==='collection' && !r.ambiguous)
-        if(!plan.query && app==='哔哩哔哩' && folders.some(r=>r.name==='音乐'))
-          options.push({folder:true,description:{navigation:['我的','收藏夹','音乐'],destination:'音乐'}})
         page.search=!!plan.query
         page.trail=trail(dir,app,scope)
         command.trail=[]
-        page.offered=new Set()
+        page.offered=new Map()
         if(options.length){
           payload.routeGoals=options.map(o=>o.description)
           page.ready=new Promise(resolve=>{
@@ -164,18 +155,10 @@ export function mobileRuntime(dir,{spawn=launch,practice=()=>undefined,choices=(
               page.select=null
               const selected=Number.isInteger(i) && options[i]
               if(selected?.fresh)command.freshEntry=true
-              else if(selected?.folder){
-                command.musicFolders=true
-                command.reuseFolder=true
-                if(plan.freshMusic)command.freshMusic=true
-                page.catalog=true
-                Object.assign(page.plan,command)
-                page.trail=undefined
-                page.transferred=true
-              }else if(selected){
+              else if(selected){
                 page.trail=trail(dir,app,{...scope,id:selected.id})
                 command.trail=page.trail.edges
-                page.offered=new Set(command.trail.map(e=>e.from))
+                page.offered=new Map(command.trail.map(e=>[e.from,e.to]))
                 page.transferred=true
               }
               resolve()
@@ -183,7 +166,7 @@ export function mobileRuntime(dir,{spawn=launch,practice=()=>undefined,choices=(
           })
         }
       }
-      page.catalog=app==='哔哩哔哩' && command.musicFolders
+      page.catalog=command.browse && !plan.query
     }
     page.durable=durable
     page.plan={...command,readOnly:command.browse}
@@ -210,7 +193,9 @@ export function mobileRuntime(dir,{spawn=launch,practice=()=>undefined,choices=(
         page.trail.choose(from,handles[result.id],body.nodes?.[result.id]?.label)
     }
     if(page.durable && guard){
-      const report={...page.learning,...page.delta,...(result.inferenceUnavailable?{cause:'unavailable'}:{}),rejoined:page.native.some(n=>n.rejoined),transferred:page.transferred,native:page.native.length,cached:page.native.filter(n=>n.cached).length}
+      const report={instrumented:body.driver?.version===1,image:!!body.image,
+        disruption:page.learning?.interrupted===true || body.skipped===true || body.recovery?.diverged===true ||
+          (!body.image && ['cancelled','mismatch','rejected'].includes(body.driver?.result)),...page.learning,...page.delta,...(result.inferenceUnavailable?{cause:'unavailable'}:{}),rejoined:page.native.some(n=>n.rejoined),transferred:page.transferred,native:page.native.length,cached:page.native.length}
       if(!guard(body.id,result,report))return stopped()
       if(result.op==='reenter')return {op:'pause'}
     }

@@ -1,3 +1,4 @@
+import {split,request} from '../infrastructure/wire.mjs'
 import {existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {STATE_DIR} from '../infrastructure/config.mjs'
@@ -12,6 +13,9 @@ const bge=[python,join(root,'tokenizer.json'),join(root,'model_quantized.onnx')]
 const script=file=>fileURLToPath(new URL(file,import.meta.url))
 let worker
 export function embed(texts){
+  if(split)return request('memory','embed',[texts],{ms:13000})
+    .then(rows=>rows.map(row=>new Float32Array(Uint8Array.from(Buffer.from(row,'base64')).buffer))).catch(()=>[])
+  if(!bge&&process.platform!=='darwin')return Promise.resolve([])
   if(!worker){
     const p=spawn(bge?python:'/usr/bin/swift',bge?['-I',script('./embedding.py'),root]:[script('./embedding.swift')],{stdio:['pipe','pipe','ignore']})
     const queue=[]

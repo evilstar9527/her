@@ -1,12 +1,55 @@
 // Example-Org 代码库活动：时间窗内合入的 PR（GraphQL search）+ 直接推到默认分支的提交（GraphQL history）。
+import {request,split} from '../../infrastructure/wire.mjs'
 import path from 'node:path'
+import {readFileSync} from 'node:fs'
+import {sshPath,sshArgs} from './remote.mjs'
 import { config } from '../../infrastructure/config.mjs'
 import { run, isoLocal, clip, mapLimit, log, redact } from '../../infrastructure/util.mjs'
 
 const ORG = config.github.org
 
+// Only code-defined read operations below use this adapter. Credentials stay
+// on the configured work node. Paths and PR arguments are stdin data.
+async function githubRead(args,opts){
+  const dir=process.env.HER_EDGE_DIR
+  if(!dir)return run('gh',args,opts)
+  if(process.env.HER_OFFLINE==='1')throw Error('offline')
+  if(split||process.env.HER_SERVICE_ROLE==='execution')
+    return request('devices','github',[args,opts.timeout],{ms:opts.timeout+2000})
+  const {gatewaySSH}=await import('../../core/nodes/gateway-ssh.mjs')
+  return readOnNode(gatewaySSH(dir),args,opts)
+}
+
+// Limit the RPC to the same fixed read templates used by the local client.
+export function githubQuery(gateway,[args,timeout],{signal}){
+  if(!Array.isArray(args)||!args.every(x=>typeof x==='string')||![20000,120000].includes(timeout))throw Error('denied')
+  const same=expected=>JSON.stringify(args)===JSON.stringify(expected)
+  const [cmd,sub,arg,flag,repo]=args
+  if(cmd==='api'&&sub==='graphql'){
+    if(arg!=='-f'||!Object.values(queries).some(q=>flag==='query='+q)||(args.length-4)%2)throw Error('denied')
+    for(let i=4;i<args.length;i+=2)
+      if(!['-F','-f'].includes(args[i])||!/^(q|url|owner|name|since|until|after)=/.test(args[i+1]))throw Error('denied')
+  }else if(!(
+    same(['repo','list',ORG,'--limit','200','--json','name,isArchived,defaultBranchRef,pushedAt'])||
+    same(['pr','view',arg,'--repo',repo,'--json','state'])&&/^\d+$/.test(arg)&&repo.toLowerCase().startsWith(ORG.toLowerCase()+'/')&&/^[\w.-]+\/[\w.-]+$/.test(repo)||
+    same(['api',sub,'--paginate','--jq','.[].filename'])&&sub.startsWith('repos/'+ORG+'/')&&/^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/files$/.test(sub)
+  ))throw Error('denied')
+  return readOnNode(gateway,args,{timeout,signal})
+}
+async function readOnNode(gateway,args,opts){
+  const dir=process.env.HER_EDGE_DIR
+  const {device}=JSON.parse(readFileSync(path.join(dir,'github-node.json'),'utf8'))
+  const machine=await gateway.prepare(device)
+  const code='const cp=require("node:child_process");const argv=JSON.parse(require("node:fs").readFileSync(0,"utf8"));process.exitCode=cp.spawnSync("gh",argv,{stdio:["ignore","inherit","ignore"],timeout:110000}).status??1'
+  return run('/usr/bin/ssh',[...sshArgs(machine),sshPath+"node -e '"+code+"'"],{...opts,input:JSON.stringify(args)})
+}
+export async function prState(repo,number){
+  if(!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)||!/^\d+$/.test(number))throw Error('invalid PR')
+  if(process.env.HER_EDGE_DIR&&repo.split('/')[0].toLowerCase()!==ORG.toLowerCase())throw Error('workspace mismatch')
+  return (await gh(['pr','view',number,'--repo',repo,'--json','state'],{timeout:20000})).state
+}
 async function gh(args, opts) {
-  const { stdout } = await run('gh', args, { timeout: 120000, ...opts })
+  const { stdout } = await githubRead(args, { timeout: 120000, ...opts })
   return JSON.parse(stdout)
 }
 
@@ -22,6 +65,17 @@ const PR_FIELDS = `number title url body state createdAt mergedAt additions dele
   author { login } repository { name } mergeCommit { oid }
   files(first: 100) { nodes { path } }
   reviews(first: 100) { nodes { author { login } state submittedAt } }`
+
+const queries={
+  search:`query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 50, after: $after) {
+    issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { ${PR_FIELDS} } } } }`,
+  url:`query($url: URI!) { resource(url: $url) { ... on PullRequest { ${PR_FIELDS} } } }`,
+  branch:`query($owner: String!, $name: String!, $since: GitTimestamp!, $until: GitTimestamp!, $after: String) {
+    repository(owner: $owner, name: $name) { defaultBranchRef { target { ... on Commit {
+      history(since: $since, until: $until, first: 100, after: $after) { pageInfo { hasNextPage endCursor }
+        nodes { oid messageHeadline committedDate url additions deletions author { name user { login } }
+          associatedPullRequests(first: 3) { nodes { number merged } } } } } } } } }`
+}
 
 export function normalizePR(n) {
   return {
@@ -39,8 +93,7 @@ export function normalizePR(n) {
 
 // GitHub search 最多返回 1000 条；拿不全时在结果上标 truncated 并记日志
 export async function searchPRs(q, { max = 1000 } = {}) {
-  const query = `query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 50, after: $after) {
-    issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { ${PR_FIELDS} } } } }`
+  const query = queries.search
   const out = []
   let after = null
   let total = 0
@@ -59,7 +112,7 @@ export async function completeFiles(prs) {
   const big = prs.filter((p) => p.changedFiles > p.files.length)
   await mapLimit(big, 4, async (p) => {
     try {
-      const { stdout } = await run('gh', ['api', `repos/${ORG}/${p.repo}/pulls/${p.number}/files`, '--paginate', '--jq', '.[].filename'], { timeout: 120000 })
+      const { stdout } = await githubRead(['api', `repos/${ORG}/${p.repo}/pulls/${p.number}/files`, '--paginate', '--jq', '.[].filename'], { timeout: 120000 })
       p.files = stdout.split('\n').filter(Boolean)
     } catch (e) {
       p.filesIncomplete = true
@@ -71,7 +124,7 @@ export async function completeFiles(prs) {
 
 // 按 URL 拉 PR 详情（会话里提到、但不在我当天 PR 列表里的）
 export async function prsByUrl(urls) {
-  const query = `query($url: URI!) { resource(url: $url) { ... on PullRequest { ${PR_FIELDS} } } }`
+  const query = queries.url
   const out = await mapLimit([...new Set(urls)], 4, async (url) => {
     try { const d = await graphql(query, { url }); return d.resource?.number ? normalizePR(d.resource) : null } catch (e) { log(`拉取 ${url} 失败：${e.message}`); return null }
   })
@@ -89,11 +142,7 @@ export async function activeRepos(from) {
 }
 
 export async function branchCommits(repo, from, to) {
-  const query = `query($owner: String!, $name: String!, $since: GitTimestamp!, $until: GitTimestamp!, $after: String) {
-    repository(owner: $owner, name: $name) { defaultBranchRef { target { ... on Commit {
-      history(since: $since, until: $until, first: 100, after: $after) { pageInfo { hasNextPage endCursor }
-        nodes { oid messageHeadline committedDate url additions deletions author { name user { login } }
-          associatedPullRequests(first: 3) { nodes { number merged } } } } } } } } }`
+  const query = queries.branch
   const out = []
   let after = null
   for (let page = 0; page < 5; page++) {

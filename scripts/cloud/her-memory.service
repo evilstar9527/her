@@ -1,0 +1,41 @@
+[Unit]
+Description=Her memory service
+After=network-online.target mihomo.service
+Wants=network-online.target mihomo.service
+StartLimitIntervalSec=180
+StartLimitBurst=8
+
+[Service]
+CPUWeight=75
+IOWeight=75
+MemoryLow=48M
+User=her
+Group=her
+WorkingDirectory=/srv/her/app
+Environment=HOME=/srv/her HER_EDGE_DIR=/srv/her/auth TZ=Asia/Shanghai
+EnvironmentFile=/srv/her/release.env
+Environment=PATH=/srv/her/bin:/srv/her:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7890 HTTP_PROXY=http://127.0.0.1:7890
+Environment=NO_PROXY=127.0.0.1,localhost,::1,api.deepseek.com,.deepseek.com,.bytedance.com,openspeech.bytedance.com,open.feishu.cn,.feishu.cn,.larksuite.com,.aliyuncs.com,.aliyun.com,.volcengineapi.com
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
+RuntimeDirectory=her-memory
+RuntimeDirectoryMode=0700
+ExecStart=/srv/her/bin/node /srv/her/app/src/core/services/main.mjs memory
+Restart=always
+RestartSec=3
+TimeoutStopSec=12
+KillMode=mixed
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/her/.her /srv/her/brain
+MemoryHigh=360M
+MemoryMax=540M
+TasksMax=200
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

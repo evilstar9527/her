@@ -42,10 +42,18 @@ public final class Workspace {
             advertise();
             if(!child)postDelayed(this::updatePort,1600);
         }
+        IBinder peer;
+        long lastRequest;
         int lastPort=-1;
         long nextRefresh;
         void updatePort(){
             try{
+                // Reuse the existing timer. Never wake the phone or replay input.
+                long requested=new java.io.File("/data/local/tmp/companion-workspace/rebind").lastModified();
+                if(requested>lastRequest){
+                    lastRequest=requested;
+                    advertise();
+                }
                 // Read Android's current TLS endpoint. Never enable debugging or pair.
                 Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"adb");
                 Object adb=Class.forName("android.debug.IAdbManager$Stub").getMethod("asInterface",IBinder.class).invoke(null,binder);
@@ -59,8 +67,13 @@ public final class Workspace {
                         .addFlags(Intent.FLAG_EXCLUDE_STOPPED_PACKAGES|Intent.FLAG_RECEIVER_FOREGROUND)
                         .putExtra("name",name).putExtra("display",source).putExtra("wireless",port));
                 }
+            }catch(Exception e){
+                nextRefresh=0;
+                android.util.Log.w("CompanionPort",e.getClass().getSimpleName());
+            }finally{
+                // The system debug service may restart during a Wi-Fi transition.
                 postDelayed(this::updatePort,30000);
-            }catch(Exception e){android.util.Log.w("CompanionPort",e.getClass().getSimpleName());}
+            }
         }
         final Runnable reconnect=this::advertise;
         int retry=1500;
@@ -101,14 +114,20 @@ public final class Workspace {
                     return;
                 }
                 if(m.what==1){
-                    m.replyTo.getBinder().linkToDeath(()->postDelayed(reconnect,1500),0);
+                    IBinder next=m.replyTo.getBinder();
+                    if(!next.equals(peer)){
+                        next.linkToDeath(()->post(()->{
+                            if(next.equals(peer)){peer=null;postDelayed(reconnect,1500);}
+                        }),0);
+                        peer=next;
+                    }
                     removeCallbacks(reconnect);
                     retry=1500;
                     return;
                 }
-                if(m.what!=2)return;
+                if(m.what!=2 && !(child && m.what==4))return;
                 int result=0;
-                try{result=runRequest(m.getData());}catch(Exception ignored){}
+                try{result=runRequest(m.getData(),m.what==4);}catch(Exception ignored){}
                 m.replyTo.send(Message.obtain(null,result));
             }catch(RemoteException ignored){}
         }
@@ -124,9 +143,9 @@ public final class Workspace {
             }
             return -1;
         }
-        int runRequest(Bundle args)throws Exception{
+        int runRequest(Bundle args,boolean attest)throws Exception{
             if(source<=0 || !name.equals(args.getString("workspace")))return 0;
-            if(args.getBoolean("probe",false)){
+            if(!attest && args.getBoolean("probe",false)){
                 api.getMethod("moveRootTaskToDisplay",int.class,int.class);
                 task(source,"");
                 return 2;
@@ -137,6 +156,8 @@ public final class Workspace {
             String pkg=args.getString("app");
             int id=task(source,pkg);
             if(id<=0)return 0;
+            // Attestation never moves tasks or accepts input commands.
+            if(attest)return 1;
             api.getMethod("moveRootTaskToDisplay",int.class,int.class).invoke(manager,id,0);
             for(int i=0;i<8;i++){
                 if(task(0,pkg)==id)return 1;

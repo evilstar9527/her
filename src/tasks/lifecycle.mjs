@@ -3,6 +3,17 @@ import {budget} from '../tools/mobile/lifetime.mjs'
 
 export const waiting=new Set(['executing','pending','approval','prepared','paused','reviewing'])
 export const terminal=new Set(['completed','partial','failed','cancelled','unverified'])
+// Common restart decision. The executor still validates ownership and the
+// exact checkpoint. An uncertain write may only be observed.
+export function recoveryMode(row){
+  if(row.delivery==='rejected')return 'manual'
+  if(row.delivery==='cancelled'||row.delivery==='consumed'||row.status==='completed'||row.status==='cancelled')return 'done'
+  if(row.delivery==='queued'||row.delivery==='sent'||row.delivery==='unknown'||row.status==='unverified')return 'observe'
+  if(row.status==='pending'&&row.effect===false&&Number.isFinite(row.retryAt))return 'read'
+  if(row.status==='pending'||row.status==='executing')return 'attach'
+  return 'manual'
+}
+
 export function expireRuns(rows,now,onExpire){
   for(const x of rows){
     if(!waiting.has(x.status))continue
@@ -67,16 +78,20 @@ export function verdict(r,v){
 
 // Only a matching receipt can refine uncertainty. Reopening a run needs
 // a fresh lease. Duplicate receipts must not keep extending a deadline.
-export function transition(row,status,at,{deadline,assisted=false,endedAt=at,review=false,retryAt}={}){
+export function transition(row,status,at,{deadline,assisted=false,endedAt=at,review=false,retryAt,successor}={}){
+  const replacing=successor!=null&&row.executor==='mobile'&&row.runId!==successor&&
+    status==='pending'&&deadline>at&&['prepared','pending','paused','unverified','partial'].includes(row.status)
+  if(successor!=null&&!replacing)return false
   const downgrade=review&&row.status==='completed'&&['partial','failed'].includes(status)
   const retry=Number.isFinite(retryAt)&&retryAt>at&&status==='pending'&&
     row.effect===false&&row.readCheckpoint&&['unverified','failed'].includes(row.status)
-  if(!waiting.has(row.status)&&row.status!=='unverified'&&!downgrade&&!retry)return false
+  if(!waiting.has(row.status)&&row.status!=='unverified'&&!downgrade&&!retry&&!replacing)return false
   if(row.status==='unverified'&&waiting.has(status)&&!retry&&!(deadline>at))return false
   if(row.operation==='stop'&&status==='cancelled')status='completed'
   const intervention=(assisted||status==='approval')&&!row.intervention
   if(intervention)row.intervention=true
-  if(row.status===status&&(deadline==null||deadline===row.deadline))return intervention
+  if(replacing)row.runId=successor
+  if(!replacing&&row.status===status&&(deadline==null||deadline===row.deadline))return intervention
   Object.assign(row,{status,updatedAt:at})
   if(waiting.has(status)){
     delete row.endedAt
@@ -90,9 +105,43 @@ export function transition(row,status,at,{deadline,assisted=false,endedAt=at,rev
   return true
 }
 
+export function planProof(p){
+  return {verified:p.history.filter(x=>x.status==='completed').length,summary:p.result?.slice(0,450)}
+}
+
 export function planOutcome(p){
-  if(p.state==='completed')return p.verified>0&&p.summary?.trim()?'completed':'unverified'
+  if(p.state==='completed'){
+    const proof=p.history?planProof(p):p
+    return proof.verified>0&&proof.summary?.trim()?'completed':'unverified'
+  }
   if(p.state==='cancelled')return 'cancelled'
   if(p.state==='blocked'||p.state==='paused')return 'paused'
   if(p.state==='running')return 'pending'
+}
+
+// A checkpoint may describe a transport success without goal acceptance.
+// Project this once for the CLI, the App and conversational task observations.
+export function acceptanceOf(x){
+  if(x.tool==='plan')return planOutcome(x)
+  return x.outcome??x.progress?.acceptance??x.acceptance
+}
+
+export function workReceipt(job){
+  const taskId='work:'+(job.root??job.id)
+  const status=workOutcome(job)
+  return {taskId,runId:job.id,status,endedAt:job.endedAt}
+}
+
+export function phoneState(row,plan,now){
+  if(row.outcome)return acceptedState(row.state,row.outcome)
+  if(row.state!=='running')return row.state
+  if(!plan||plan.orphan||(plan.until??plan.job?.deadline??row.at+budget.legacy)<=now)return 'unverified'
+  return plan.job?.paused?'paused':'running'
+}
+
+// Missing epochs in legacy checkpoints and zero both mean the initial owner.
+export const sameEpoch=(row,epoch)=>(row.epoch??0)===(epoch??0)
+export function runtimeRows(rows,epoch,now,onExpire){
+  return expireRuns(rows.filter(x=>sameEpoch(x,epoch)&&(now-x.at<30*86400000||
+    waiting.has(x.status)&&x.deadline>now)),now,onExpire)
 }

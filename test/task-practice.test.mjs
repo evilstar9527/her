@@ -179,3 +179,14 @@ test('观察完成后，最后一次导航也需手机核实，无效截图不�
     assert.equal(!!next.lessons,valid)
   }
 })
+
+test('App、命令行与复盘同一验收，试验和重试不覆盖最后结论',async()=>{
+  const {mobileStats}=await import('../src/tasks/history.mjs')
+  const t=Date.now()-100
+  const base={app:'演示',state:'verified',id:'one',learning:{steps:2,native:1,deviceHits:1}}
+  const rows=[{...base,at:t+2,trial:true},{...base,at:t+1,outcome:'partial'},{...base,at:t,state:'failed'}]
+  const app=practice(rows),[cli]=mobileStats(rows.slice().reverse())
+  assert.deepEqual([app.total,app.verified,app.steps],[1,0,6])
+  assert.deepEqual([cli.total,cli.verified,cli.steps],[1,0,6])
+  assert.match(review(rows,Date.now()).apps[0].note,/只完成部分目标/)
+})

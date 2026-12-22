@@ -91,7 +91,7 @@ test('synthesize：请求体（模型、音色、mp3）、Bearer key；hex 解�
   assert.equal(mm.calls[0].init.headers.Authorization, `Bearer ${FAKE_KEY}`)
   const b = mm.calls[0].body
   assert.deepEqual([b.model, b.text, b.stream, b.voice_setting.voice_id, b.audio_setting.format], ['speech-2.8-hd', '晚安，早点睡。', false, 'Chinese (Mandarin)_Warm_Bestie', 'mp3'])
-  assert.equal(ff.calls[0].cmd, '/opt/homebrew/bin/ffmpeg')
+  assert.equal(ff.calls[0].cmd, process.platform==='darwin'?'/opt/homebrew/bin/ffmpeg':'ffmpeg')
   assert.deepEqual(ff.calls[0].args.slice(4, 15), ['-f', 'mp3', '-i', 'pipe:0', '-c:a', 'libopus', '-b:a', '32k', '-ar', '16000', '-ac'])
   assert.equal(ff.calls[0].input.toString(), 'mp3data')
   assert.equal(r.opus.toString(), 'OggS-opus')

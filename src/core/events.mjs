@@ -1,11 +1,12 @@
+import {activeFact,newestFact,lastSeen} from '../memory/facts.mjs'
 // A projection, never another transcript. Deleting a source removes its events.
-import {clip,localDate,localStamp,containsSecret,MASK} from '../infrastructure/util.mjs'
+import {clip,localStamp,containsSecret,MASK} from '../infrastructure/util.mjs'
 const types={relationship:'相处方式',intention:'未来意愿'}
 export function continuity(db,daily,reflection){
-  const live=()=>db.notes.filter(x=>Object.hasOwn(types,x.kind)&&x.quote&&!containsSecret(x.quote)&&!x.quote.includes(MASK)&&!x.outdated&&!x.muted&&!x.closed)
-    .sort((a,b)=>b.at-a.at)
+  const live=()=>db.notes.filter(x=>Object.hasOwn(types,x.kind)&&x.quote&&!containsSecret(x.quote)&&!x.quote.includes(MASK)&&activeFact(x))
+    .sort(newestFact)
   function context(now){
-    const rows=live().filter(x=>x.at<=now && (x.kind!=='intention'||x.pinned||now-x.at<90*86400000))
+    const rows=live().filter(x=>x.at<=now && (x.kind!=='intention'||x.pinned||now-lastSeen(x)<90*86400000))
     const hints=Object.keys(types).flatMap(k=>rows.filter(x=>x.kind===k).slice(0,3)
       .map(x=>[types[k],localStamp(x.at),x.quote]))
     return hints.length?'本人原话，仅在相关时参考。意愿不是承诺、任务或授权。'+JSON.stringify(hints):''
@@ -26,14 +27,7 @@ export function continuity(db,daily,reflection){
     return rows.sort((a,b)=>b.at-a.at).slice(0,40)
   }
   function activity(now){
-    if(!daily.enabled())return []
-    const latest=new Map()
-    for(const x of db.activity.rows){
-      if(x.end>now || now-x.end>15*60000 || localDate(x.end)!==localDate(now))continue
-      if(!latest.has(x.source)||latest.get(x.source).at<x.end)
-        latest.set(x.source,{at:x.end,group:'设备抽样',text:x.source+' · '+x.label})
-    }
-    return [...latest.values()]
+    return daily.recent(now).map(x=>({at:x.at,group:'设备抽样',text:x.source+' · '+x.label}))
   }
   return {events,activity,context}
 }

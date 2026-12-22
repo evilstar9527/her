@@ -10,7 +10,7 @@ import readline from 'node:readline'
 import { HER_BIN, config, HOME, STATE_DIR } from '../../infrastructure/config.mjs'
 import { childEnv, clip, redact, readJSON, readText, writeFileAtomic } from '../../infrastructure/util.mjs'
 import { resolveClaude } from '../../infrastructure/models/gateway.mjs'
-import { codexChatArgs, codexEnv, codexMcpServers, fallbackCfg, resolveCodex } from '../../infrastructure/models/fallback.mjs'
+import { codexChatArgs, codexEnv, codexMcpServers, fallbackCfg, resolveCodex } from '../../infrastructure/models/gateway.mjs'
 import { terminator, deadline, withoutEnv, tmpOutFile, OUTER_SESSION_ENV } from '../../infrastructure/proc.mjs'
 import { codexGuardHooks, guardSettings } from './guard.mjs'
 

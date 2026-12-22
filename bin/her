@@ -12,7 +12,12 @@
 //   her handoff --transcript <jsonl> --session <id> [--cwd <cwd>]   把一个会话写回 brain/journal「## 会话」
 //   her hook session-start|session-end           Claude Code hooks 入口
 //   her sync-codex                               brain/CORE.md + preferences/general.md → ~/.codex/AGENTS.md 标记块
-import { main } from '../src/cli.mjs'
+async function main(argv){
+  if(argv.length===1 && argv[0]==='chat' && process.env.HER_OFFLINE!=='1'){
+    return (await import('../src/core/conversation-host.mjs')).serveConversation()
+  }
+  return (await import('../src/cli.mjs')).main(argv)
+}
 
 main(process.argv.slice(2)).then(
   (code) => process.exit(code ?? 0),

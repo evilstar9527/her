@@ -46,12 +46,19 @@ export function playback({call,compactSpeech,memory,cloud,record,render,send,sil
         if (wait>0) await delay(wait,null,{signal})
       }
       if (call.closed || call.turn!==t || signal.aborted) return
-      if (t.dialogue && t.epoch!==memory.memoryEpoch?.()) return silence()
+      if ((t.dialogue||t.notice) && t.epoch!==memory.memoryEpoch?.()) return silence()
       if (!sent) {
         begin=Date.now()
         record('synthesis',begin-start)
         first(t)
         result.started?.()
+        if(t.chatting&&!t.notice&&!t.privateAction&&!result.privatePreview&&t.user){
+          // A spoken turn stays paired even if interrupted before commit.
+          // Background announcements cannot replace the conversational focus.
+          t.exchange={id:t.key,at:t.at,user:t.user.slice(-400),inferredTranscript:t.spokenUser,answer:result.literal.slice(0,480),played:false}
+          if(memory.speaking)memory.speaking(t.exchange,t.epoch)
+          else call.dialogue=[...(call.dialogue??[]),t.exchange].slice(-3)
+        }
         const before=call.lastReply
         rememberSpeech(result.literal)
         if(t.notice)call.lastReply=before
@@ -102,8 +109,11 @@ export function playback({call,compactSpeech,memory,cloud,record,render,send,sil
     record('played')
     const refresh=!think && call.duplex && (call.turn.local || stale())
     call.echoUntil=Date.now()+2500
+    call.floorReleased=Date.now()
+    call.lastWasNotice=!!call.turn.notice
     if (call.turn.notice) notices.shift()
     if (call.turn.dialogue && call.turn.epoch!==memory.memoryEpoch?.()) return silence()
+    if(call.turn.exchange)call.turn.exchange.played=true
     call.turn.playedAction?.()
     if (!call.turn.local && !call.turn.privateAction && call.turn.reply && call.turn.user && (agent || privateOnly(call.turn.user)))
       memory.saveVoice(call.turn.key, call.turn.user, call.turn.reply,call.turn.at,call.turn.replyAt||Date.now())

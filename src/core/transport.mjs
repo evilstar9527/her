@@ -1,10 +1,13 @@
+import {routed,routePath} from '../infrastructure/ingress.mjs'
+import {cloudEdge} from './cloud-edge.mjs'
+import {connectDoubao} from '../channels/voice/doubao.mjs'
+import {stateText} from '../infrastructure/storage/state.mjs'
 import {relay} from '../channels/voice/call.mjs'
 import {executionRuntime} from './execution.mjs'
 import {transcribe} from '../tools/audio/transcribe.mjs'
 import {runDialogueCheck,runHandoffCheck} from '../channels/voice/dialogue-check.mjs'
 import {observeStandby,hangupCheck} from '../channels/voice/soak.mjs'
 import {transferCheck,inspectTransfer,claimReadCheck} from '../tools/mobile/parallel-check.mjs'
-import {connectDoubao} from '../channels/voice/doubao.mjs'
 import {upstream} from '../channels/voice/upstream.mjs'
 import http from 'node:http'
 import {serveHistory} from '../channels/app/history.mjs'
@@ -14,34 +17,34 @@ import {speechFrames} from '../tasks/jobs.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import {createRequire} from 'node:module'
-import {config,STATE_DIR} from '../infrastructure/config.mjs'
-import {bailianKey} from '../infrastructure/models/gateway.mjs'
+import {STATE_DIR} from '../infrastructure/config.mjs'
+import {realtimeRoute} from '../infrastructure/models/gateway.mjs'
 import {log,localDate,writeFileAtomic} from '../infrastructure/util.mjs'
 
 const dir = path.join(STATE_DIR, 'voice')
-const endpoint = new URL(config.gate.bailian.base).origin.replace('https:', 'wss:') +
-  '/api-ws/v1/realtime?model=qwen3.5-omni-flash-realtime'
-
 export const callLimit = used => Number.isSafeInteger(used) && used>=0 ? Math.max(0,Math.min(900,3600-used)) : 0
 
-export function serve({host, peer, port}, memory, ws = createRequire(path.join(dir,'package.json'))('ws'), connect = async () => {
-  if (config.companion.voice.realtime==='doubao') return connectDoubao(ws,memory)
-  const key = await bailianKey()
-  if (!key) throw Error('key')
-  return new ws.WebSocket(endpoint, { headers: { Authorization: 'Bearer '+key }, handshakeTimeout: 8000 })
-}) {
+export function serve({host, peer, port}, memory, ws = createRequire(path.join(dir,'package.json'))('ws'), connect = () => realtimeRoute(ws,memory,connectDoubao)) {
   if (![host,peer].every(ip => /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/.test(ip) || ip === '127.0.0.1')) throw Error('private IP required')
-  const allowed = req => req.socket.remoteAddress === peer && req.method === 'GET'
+  const edge=!routed&&process.env.HER_EDGE_DIR?cloudEdge(dir,process.env.HER_EDGE_DIR):null
+  const paired=req=>routed?req.headers['x-companion-client']==='android'&&!req.headers.origin:edge?edge.allowed(req):req.socket.remoteAddress===peer
+  const allowed=req=>paired(req)&&req.method==='GET'
   let typing,busy,call
   const owned=!memory.execution
   const execution=memory.execution??executionRuntime(memory,dir)
-  const {screen,metrics,core,mobile,textHub}=execution
+  let {screen,metrics,core,mobile,textHub,degraded}=execution
   memory=execution.memory
-  core.monitor?.(observeStandby(dir,()=>!busy && !typing && !core.inflight(),Date.now,relay))
+  function monitor(){
+    if(routed)return
+    core?.monitor?.(observeStandby(dir,()=>!busy && !typing && !core.inflight(),Date.now,relay))
+  }
+  monitor()
   const check=()=>{if(!busy && !typing)transferCheck(dir,core,Date.now(),mobile)}
   let watcher
   if(fs.existsSync(dir)){
     watcher=fs.watch(dir,{persistent:false},(_,name)=>{
+      if(routed)return
+      if(degraded)return
       if(name==='handoff-check.json')
         void runHandoffCheck(dir,mobile,()=>!busy && !typing && core.online && !core.hasLivePlan,memory.voiceMind,metrics.record)
           .catch(()=>metrics.record('handoffCheckFailed'))
@@ -53,17 +56,28 @@ export function serve({host, peer, port}, memory, ws = createRequire(path.join(d
         const plan=claimReadCheck(dir)
         if(plan && !core.inflight() && !core.plans.size){
           if(plan.lookup)mobile.wechat({lookup:plan.lookup,main:plan.main},{diagnostic:!plan.trial,trial:plan.trial})
-          else mobile.start(plan)
+          else if(plan.arm){
+            // Recheck after the asynchronous phone probe. Never enqueue a
+            // field experiment for later unlock or interrupt another task.
+            void core.refreshPages(true).then(()=>{
+              const page=core.pageState()
+              if(page?.locked===false && !page.pages.some(p=>p.app===plan.app && p.display==='主屏') &&
+                 core.online && !busy && !typing && !core.inflight() && !core.plans.size)mobile.start(plan)
+            }).catch(()=>metrics.record('trialUnavailable'))
+          }else mobile.start(plan)
         }
       }
     })
     watcher.on('error',()=>watcher.close())
   }
-  const server = http.createServer((req,res) => {
-    if ((allowed(req) && (req.url.startsWith('/history?')||req.url==='/tasks'||req.url.startsWith('/tasks?id='))) || (req.socket.remoteAddress===peer && ['GET','POST'].includes(req.method) && (req.url==='/life'||req.url==='/tasks/speech'||req.url.startsWith('/tasks?id='))))return serveHistory(req,res,{...memory,transcribe,taskOverview:textHub.overview,taskDetail:memory.taskDialog.detail,taskSend:memory.taskDialog.send},dir)
+  const server=edge?.server??http.createServer()
+  server.on('request',(req,res)=>{
+    if((edge||routed)&&(!paired(req)||['/transfer-test','/Companion.apk'].includes(req.url)))return res.writeHead(403).end()
+    if(degraded&&/^\/(tasks|transfer-test|step)(?:[/?]|$)/.test(req.url))return res.writeHead(503).end()
+    if ((allowed(req) && (req.url.startsWith('/history?')||req.url==='/tasks'||req.url.startsWith('/tasks?id='))) || (paired(req) && ['GET','POST'].includes(req.method) && (req.url==='/life'||req.url==='/tasks/speech'||req.url==='/tasks/new'||req.url.startsWith('/tasks?id='))))return serveHistory(req,res,{...memory,transcribe,taskOverview:textHub?.overview,taskDetail:memory.taskDialog?.detail,taskSend:memory.taskDialog?.send},dir)
     if(req.url==='/wireless'){
       const port=Number(req.headers['x-companion-port'])
-      if(req.socket.remoteAddress!==peer || req.method!=='POST' || req.headers.origin ||
+      if(!paired(req) || req.method!=='POST' || req.headers.origin ||
           req.headers['x-companion-client']!=='android' || !Number.isInteger(port) ||
           (port!==0 && (port<1024 || port>65535)))return res.writeHead(403).end()
       try{
@@ -71,9 +85,9 @@ export function serve({host, peer, port}, memory, ws = createRequire(path.join(d
         return res.writeHead(204).end()
       }catch{return res.writeHead(503).end()}
     }
-    if (req.socket.remoteAddress===peer && req.method==='POST' && req.url==='/transfer-test')return inspectTransfer(req,res,dir,core)
-    if (req.socket.remoteAddress===peer && req.method==='POST' && req.url==='/step')return screen.handle(req,res)
-    if (req.socket.remoteAddress===peer && req.method==='POST' && req.url==='/input') {
+    if (paired(req) && req.method==='POST' && req.url==='/transfer-test')return inspectTransfer(req,res,dir,core)
+    if (!routed && paired(req) && req.method==='POST' && req.url==='/step')return screen.handle(req,res)
+    if (paired(req) && req.method==='POST' && req.url==='/input') {
       if (typing) return res.writeHead(429).end()
       typing=serveInput(req,res,memory).finally(()=>{typing=null})
       return
@@ -87,11 +101,12 @@ export function serve({host, peer, port}, memory, ws = createRequire(path.join(d
   const gateway = new ws.WebSocketServer({noServer:true, maxPayload:6400})
   const usage = path.join(dir,'usage.json')
   server.on('upgrade',(req,socket,head)=>{
-    if (!allowed(req) || !['/call','/actions'].includes(req.url) || req.headers.origin || req.headers['x-companion-client'] !== 'android') return socket.destroy()
+    if (!allowed(req) || routed&&req.url!=='/call' || !['/call','/actions'].includes(req.url) || req.headers.origin || req.headers['x-companion-client'] !== 'android') return socket.destroy()
     gateway.handleUpgrade(req,socket,head, phone=>{
       const raw=phone
       raw.on('error',()=>raw.terminate())
       if(req.url==='/actions'){
+        if(degraded)return raw.close(1013,'retry')
         core.bind(raw)
         check()
         log('Companion 手机任务连接已就绪')
@@ -108,7 +123,8 @@ export function serve({host, peer, port}, memory, ws = createRequire(path.join(d
       const start = Date.now(), day = localDate(new Date(start))
       let used = 0
       try {
-        if (fs.existsSync(usage)) used = JSON.parse(fs.readFileSync(usage))[day] || 0
+        used=JSON.parse(stateText(usage)??'{}')[day]??0
+        if(!Number.isSafeInteger(used)||used<0)throw Error('invalid usage')
       } catch { return phone.close(1011,'usage') }
       const limit = callLimit(used)
       if (limit <= 0) return phone.close(1008,'limit')
@@ -140,24 +156,51 @@ export function serve({host, peer, port}, memory, ws = createRequire(path.join(d
       }).catch(()=>{metrics.record('error');phone.close(1011,'model')})
     })
   })
-  let retry
-  server.on('error', e=>{
-    log('Companion 语音监听失败 '+e.code)
-    if (e.code === 'EADDRNOTAVAIL') retry = setTimeout(()=>server.listen(port,host),15000)
-  })
-  server.listen(port,host)
+  const stopListening=listenWithRetry(server,routed?routePath('conversation'):port,edge?'0.0.0.0':host,metrics.record)
   return {server,
+    get degraded(){return !!degraded},
+    upgrade(next){
+      if(!degraded||busy||typing||!next?.core)return false
+      ;({screen,metrics,core,mobile,textHub,memory}=next)
+      degraded=false
+      monitor()
+      return true
+    },
     inflight(){
       const tasks=[busy,typing,owned&&execution.inflight()].filter(Boolean)
       return tasks.length?Promise.allSettled(tasks):null
     },
     close(){
       watcher?.close()
-      clearTimeout(retry)
+      stopListening()
       call?.terminate()
-      core.monitor?.(null)
-      server.close()
+      core?.monitor?.(null)
       if(owned)execution.close()
     }
   }
+}
+
+// A bound port, not a constructed server, is the readiness signal.
+export function listenWithRetry(server,port,host,record,delay=1000){
+  let timer,closed=false,attempt=0
+  function listen(){
+    timer=null
+    if(!closed&&!server.listening)try{if(typeof port==='string'&&port.startsWith('/'))server.listen(port);else server.listen(port,host)}catch(e){retry(e)}
+  }
+  function retry(e){
+    if(closed||server.listening||timer)return
+    log('Companion 监听失败 '+(e?.code??'closed'))
+    record('listenerFailed')
+    timer=setTimeout(listen,Math.min(30000,delay*2**Math.min(5,attempt++)))
+    timer.unref()
+  }
+  server.on('error',retry)
+  server.on('close',retry)
+  server.on('listening',()=>{
+    if(closed)return server.close()
+    if(attempt)record('listenerRecovered')
+    attempt=0
+  })
+  listen()
+  return ()=>{closed=true;clearTimeout(timer);server.close()}
 }

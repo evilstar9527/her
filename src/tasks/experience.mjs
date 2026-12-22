@@ -100,7 +100,7 @@ export function adapterIndex(runs,now){
       if(!isQuery(x.tool,x.operation)||!x.adapters?.length)continue
       for(const [i,name] of x.adapters.entries()){
         const key=routeKey(x,name)
-        const s=scores.get(key)??{weight:0,passed:0}
+        const s=scores.get(key)??{weight:0,passed:0,recent:[]}
         const weight=2**(-Math.max(0,now-x.at)/(30*86400000))
         s.weight+=weight
         // A valid page can be useful even when the request needs more pages.
@@ -109,12 +109,21 @@ export function adapterIndex(runs,now){
           if(x.status==='completed'&&run.status==='completed')s.passed+=weight
           else if(['completed','partial'].includes(x.status))s.passed+=weight/2
         }
+        // Treat consecutive, recent failures as a temporary degradation.
+        // Leave every equivalent read route eligible as a fallback.
+        if(now-x.at<1800000&&x.at<=now){
+          s.recent.push({at:x.at,ok:i===x.adapters.length-1&&['completed','partial'].includes(x.status)})
+          s.recent.sort((a,b)=>b.at-a.at)
+          s.recent.length=Math.min(2,s.recent.length)
+        }
         scores.set(key,s)
       }
     }
   }
   return (r,name)=>{
     const s=scores.get(routeKey(r,name))
-    return s?(s.passed+1)/(s.weight+2):undefined
+    if(!s)return
+    const base=(s.passed+1)/(s.weight+2)
+    return s.recent.length===2&&s.recent.every(x=>!x.ok)?base*0.2:base
   }
 }

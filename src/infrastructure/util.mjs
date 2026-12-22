@@ -101,7 +101,7 @@ export function writeFileAtomic(file, data, mode) {
   try { exportFile(file,data,mode) }
   catch(e){if(!committed)throw e;console.error('Companion state export failed',path.basename(file))}
 }
-function exportFile(file,data,mode){
+export function exportFile(file,data,mode){
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   // 先 fsync 再 rename，再 fsync 目录：断电后要么是旧文件要么是新文件，不会是空的/半截的

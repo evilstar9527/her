@@ -1,3 +1,5 @@
+import {rememberProposal} from './observation.mjs'
+import {trialPlan} from './trials.mjs'
 import {visualChat,resolveSound,visualRoute} from './wechat-vision.mjs'
 import fs from 'node:fs'
 import {directory} from './directory.mjs'
@@ -30,8 +32,25 @@ export function transferCheck(dir,core,now=Date.now(),mobile){
   if(!core.online || core.inflight() || core.plans?.size)return
   const file=path.join(dir,'transfer-check.json')
   try{
-    const {at,chat,lookup,foreground,verifyLast}=JSON.parse(fs.readFileSync(file,'utf8'))
+    const {at,chat,lookup,foreground,verifyLast,resumeRun}=JSON.parse(fs.readFileSync(file,'utf8'))
     if(!Number.isSafeInteger(at) || at>now || now-at>60000)return
+    // A redraw can leave a test draft. Only an explicit diagnostic
+    // request tied to a negative device receipt can reuse its timestamp.
+    if(resumeRun!==undefined){
+      const previous=JSON.parse(fs.readFileSync(file+'.used','utf8'))
+      fs.renameSync(file,file+'.used')
+      if(typeof resumeRun!=='string' || !resumeRun || lookup || verifyLast || chat ||
+         previous.chat!==true || previous.lookup || !Number.isSafeInteger(previous.at) ||
+         previous.at>at || at-previous.at>900000)return
+      const {history,pending}=JSON.parse(fs.readFileSync(path.join(dir,'continuity.json'),'utf8'))
+      const last=history.findLast(r=>r.app==='微信')
+      if(pending.length || last?.runId!==resumeRun || !last.endedAt || last.at<previous.at ||
+         last.at-previous.at>60000 || last.data?.operation!=='messages.send' ||
+         last.data.attempted!==false || last.data.status!=='not_attempted')return
+      const time=new Date(previous.at).toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai'})
+      mobile?.wechat({send:{to:'文件传输助手',body:'Companion 对话测试 '+time},background:true})
+      return
+    }
     if(verifyLast===true){
       const previous=JSON.parse(fs.readFileSync(file+'.used','utf8'))
       fs.renameSync(file,file+'.checked')
@@ -132,16 +151,17 @@ export async function inspectTransfer(req,res,dir,core){
       const resolved=sound.name?{...target,to:sound.name}:names?{...target,names}:target
       if(!plan.diagnostic && !plan.navigation)plan.navigation=trail(dir,plan.app,['visual',!!target.lookup])
       const route=plan.navigation && visualRoute(plan.navigation,rows,stage,focused)
-      const result=await visualChat({route,practice:plan.diagnostic?undefined:core.practiceNote?.(plan.app),rows,image,target:resolved,stage,focused,exactDraft:exactDraft===true,history:observation.history}).catch(()=>({op:'wait'}))
+      let trace='evidence'
+      const result=await visualChat({onObservation:value=>{trace=value},route,practice:plan.diagnostic?undefined:core.practiceNote?.(plan.app),rows,image,target:resolved,stage,focused,exactDraft:exactDraft===true,history:observation.history}).catch(()=>{trace='decisionError';return {op:'wait'}})
       if(!current())return answer({})
       const hit=route?.accept(result)
       if(hit)plan.navigationHit=true
       if(sound.name && result.op==='openChat')target.to=sound.name
-      observation.history=[...observation.history,{stage,proposal:result.op}].slice(-4)
+      observation.history=rememberProposal(observation.history,stage,result.op)
       // Current phone clients use openChat for a navigation tap followed
       // by a fresh observation. It never writes to the editor.
       const op=['keyboard','refocus'].includes(result.op)?'openChat':result.op
-      return propose({...result,op,controls:rows.map(x=>x.label).concat(result.editor??[]).join(',')},hit)
+      return propose({...result,op,controls:rows.map(x=>x.label).concat(result.editor??[],trace).join(',')},hit)
     }
     // A built-in recipient may be split by OCR spaces or returned at 0.5.
     // Allow an exact normalized label to open its preview only. Sending
@@ -188,21 +208,22 @@ export async function inspectTransfer(req,res,dir,core){
 export function claimReadCheck(dir,now=Date.now()){
   const file=path.join(dir,'read-check.json')
   try{
-    const {at,app,measure,baseline,freshMusic,freshNearby,contactId,main}=JSON.parse(fs.readFileSync(file,'utf8'))
+    const {at,app,measure,baseline,freshEntry,contactId,main,arm,run}=JSON.parse(fs.readFileSync(file,'utf8'))
     if(!Number.isSafeInteger(at) || at>now || now-at>20000)return
     // Fixed read-only field trials use the production planner and acceptance.
     // No target, permission or text from the file reaches the executor.
     if(measure===true){
       const samples=new Map([
         ['微信',{app,lookup:{to:'文件传输助手',lookup:true}}],
-        ['附近',{app:'美团',goal:'看看美团附近有哪些外卖',freshNearby:true,routine:'near'}],
-        ['水果',{app:'美团',goal:'美团外卖找一根大一点的苹果约300克，预算15元左右，优先20分钟送达，只查候选，不加购不下单',query:'苹果',mealSearch:true}],
-        ['音乐',{app:'哔哩哔哩',goal:'看看B站音乐收藏夹里的曲目',freshMusic:true,routine:'music'}]
+        ['附近',{app:'美团',goal:'看看美团附近有哪些外卖',freshEntry:true,routine:'near'}],
+        ['水果',{app:'美团',goal:'美团外卖找一根大一点的苹果约300克，预算15元左右，优先20分钟送达，只查候选，不加购不下单',query:'苹果',structuredSearch:true}],
+        ['音乐',{app:'哔哩哔哩',goal:'看看B站音乐收藏夹里的曲目',freshEntry:true,routine:'music'}]
       ])
       const sample=samples.get(app)
-      if(!sample)return
+      const trial=trialPlan(arm,run)
+      if(!sample || ((arm!=null || run!=null) && (!trial || sample.lookup)))return
       fs.renameSync(file,file+'.used')
-      return {...sample,trial:true,readOnly:true,objective:!sample.lookup,
+      return {...sample,...trial,...(trial?{freshEntry:true}:{}),trial:true,readOnly:true,objective:!sample.lookup,
         semantic:{routine:sample.routine,search:!!sample.query,permission:{}}}
     }
     if(app==='微信'){
@@ -216,6 +237,6 @@ export function claimReadCheck(dir,now=Date.now()){
     fs.renameSync(file,file+'.used')
     const goal=tasks.get(app)
     return {app:app==='B站'?'哔哩哔哩':app==='汉堡'?'美团':app,goal,readOnly:true,diagnostic:true,
-      ...(app==='美团' && freshNearby===true?{freshNearby:true}:{}),baseline:baseline===true,freshMusic:app==='B站' && freshMusic===true,...(app==='汉堡'?{mealSearch:true,query:'汉堡'}:{})}
+      freshEntry:freshEntry===true,baseline:baseline===true,...(app==='汉堡'?{structuredSearch:true,query:'汉堡'}:{})}
   }catch{}
 }

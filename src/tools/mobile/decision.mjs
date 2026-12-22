@@ -1,3 +1,4 @@
+import {structure} from './observation.mjs'
 // Only a bounded projection leaves the page worker. The unabridged local
 // trace and action allowlist remain authoritative when applying the answer.
 export function decisionInput(input){
@@ -30,5 +31,6 @@ export function layout(nodes,truncated=false){
     positions.push([id,...b,group,...(n.selected===true?['selected']:[]),...(n.focused===true?['focused']:[])])
   }
   if(!positions.length)return
-  return {truncated:truncated===true,positions:positions.sort((a,b)=>a[2]-b[2]||a[1]-b[1])}
+  const hierarchy=structure(nodes,positions)
+  return {...(hierarchy?{hierarchy}:{}),truncated:truncated===true,positions:positions.sort((a,b)=>a[2]-b[2]||a[1]-b[1])}
 }

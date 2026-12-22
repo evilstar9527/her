@@ -1,10 +1,11 @@
+import {hotwords} from './vocabulary.mjs'
 import { PassThrough } from 'node:stream'
 // Seeduplex 自动生成回答；只有 relay 完成分诊、请求播放后才能下发音频。
 import { EventEmitter } from 'node:events'
 import { getService } from '../../infrastructure/secrets.mjs'
 
 const endpoint='wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue'
-export function duplex(socket,instructions,revision) {
+export function duplex(socket,instructions,revision,vocabulary=hotwords()) {
   const bus=new EventEmitter()
   const send=data=>socket.send(JSON.stringify(data))
   const emit=data=>bus.emit('message',JSON.stringify(data))
@@ -50,7 +51,7 @@ export function duplex(socket,instructions,revision) {
   bus.terminate=stop
   socket.on('error',stop).on('close',stop)
   socket.once('open',()=>send({type:'session.create',
-    extension:{asr:{extra:{context:JSON.stringify({hotwords:['文件传输助手','微信','飞书群','群聊','会话'].map(word=>({word}))})}}},
+    extension:{asr:{extra:{context:JSON.stringify({hotwords:vocabulary})}}},
     session:{
     model:'1.2.6.1',instructions,
     audio:{input:{format:{type:'pcm',rate:16000}},output:{format:{type:'pcm_s16le',rate:24000},voice:'zh_female_vv_uranus_bigtts'}}
@@ -169,5 +170,5 @@ export async function connectDoubao(ws,memory) {
   if (!key) throw Error('没有豆包实时语音凭据')
   const revision=memory.voiceRevision?.()
   const instructions=memory.voiceContext(false)+'\n以最新语音为准，像朋友打电话一样自然接话。短句，按语意停顿，不逐字拖长，不抢话。不要生成确认码或声称已经操作设备、设置提醒、执行任务。'
-  return duplex(new ws.WebSocket(endpoint,{headers:{'X-Api-Key':key},handshakeTimeout:5000}),instructions,revision)
+  return duplex(new ws.WebSocket(endpoint,{headers:{'X-Api-Key':key},handshakeTimeout:5000}),instructions,revision,hotwords(memory))
 }

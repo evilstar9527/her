@@ -1,0 +1,42 @@
+[Unit]
+Description=Her execution service
+After=network-online.target mihomo.service
+Wants=network-online.target mihomo.service
+StartLimitIntervalSec=180
+StartLimitBurst=8
+
+[Service]
+CPUWeight=150
+IOWeight=150
+MemoryLow=64M
+User=her
+Group=her
+WorkingDirectory=/srv/her/app
+Environment=HER_ROUTED=1
+Environment=HOME=/srv/her HER_EDGE_DIR=/srv/her/auth TZ=Asia/Shanghai
+EnvironmentFile=/srv/her/release.env
+Environment=PATH=/srv/her/bin:/srv/her:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7890 HTTP_PROXY=http://127.0.0.1:7890
+Environment=NO_PROXY=127.0.0.1,localhost,::1,api.deepseek.com,.deepseek.com,.bytedance.com,openspeech.bytedance.com,open.feishu.cn,.feishu.cn,.larksuite.com,.aliyuncs.com,.aliyun.com,.volcengineapi.com
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
+RuntimeDirectory=her-execution
+RuntimeDirectoryMode=0700
+ExecStart=/srv/her/bin/node /srv/her/app/src/core/services/main.mjs execution
+Restart=always
+RestartSec=3
+TimeoutStopSec=12
+KillMode=mixed
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/her/.her /srv/her/.lark-cli
+MemoryHigh=520M
+MemoryMax=760M
+TasksMax=200
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,3 +1,4 @@
+import {localInference} from '../../infrastructure/models/gateway.mjs'
 // On-demand local GUI-Owl. A private Unix socket avoids shared TCP ports.
 // The parent owns the helper over IPC; loss of the worker ends inference.
 import {fork,spawn} from 'node:child_process'
@@ -10,7 +11,7 @@ import {fileURLToPath} from 'node:url'
 
 export function localVision({ground=false}={}){
   let helper,socket
-  return async (prompt,data,image)=>{
+  return (prompt,data,image)=>localInference(ground,async signal=>{
     if(!helper?.connected){
       const dir=join(homedir(),'.cache/companion-gui')
       const weights=join(dir,ground?'AutoGLM-Phone-9B-Q4_K_M.gguf':'GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf')
@@ -21,7 +22,6 @@ export function localVision({ground=false}={}){
         stdio:['ignore','ignore','ignore','ipc'],env:{PATH:process.env.PATH,HOME:homedir()}})
       helper.on('error',()=>{})
     }
-    const signal=AbortSignal.timeout(12000)
     const request=(path,body)=>new Promise((resolve,reject)=>{
       const req=http.request({socketPath:socket,path,method:body?'POST':'GET',signal,
         headers:{'Content-Type':'application/json'}},res=>{
@@ -50,7 +50,7 @@ export function localVision({ground=false}={}){
       return
     }
     if(['point','stop','done'].includes(out?.op))return out
-  }
+  })
 }
 if(process.argv[1]===fileURLToPath(import.meta.url) && process.send){
   const [socket,model,projector]=process.argv.slice(2)

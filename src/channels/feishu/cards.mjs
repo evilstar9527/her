@@ -98,7 +98,11 @@ export const cardMethods = {
     const head = [job.catchUp ? `（补收：${sentAt(job.createTime)} 发的）` : ''].filter(Boolean).join('\n')
     const last = res.lastText ? `\n\n最后的输出：\n${clip(res.lastText, 500)}` : ''
     let title, body, template, longText = null, fileName = null
-    if (res.stopReason === 'timeout') {
+    if(res.uncertain){
+      title='远端状态待核实'
+      template='grey'
+      body='无法确认远端执行是否结束。请先核对原会话，不要重复提交。'+last
+    } else if (res.stopReason === 'timeout') {
       title = `超时终止 · ${took}`; template = 'red'
       body = `单次运行超过 ${fmtDuration(this.cfg.maxRunMin * 60000)}，已终止。${last}`
     } else if (res.stopReason) {

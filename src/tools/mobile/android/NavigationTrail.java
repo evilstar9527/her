@@ -11,7 +11,7 @@ import org.json.*;
 // writes, text entry or cross-window actions are replayable.
 final class NavigationTrail {
     private final Map<String,JSONObject> edges=new HashMap<>();
-    private final Set<String> visited=new HashSet<>();
+    private final RouteMemory route=new RouteMemory();
     private final String version;
     private JSONObject pending;
     private long start;
@@ -38,11 +38,11 @@ final class NavigationTrail {
         }catch(Exception e){throw new IllegalStateException(e);}
     }
     private boolean safe(PhoneActions.Page p){
-        return !p.blocked && !p.order && p.count<500 && !p.items.isEmpty();
+        return !p.blocked && !p.order && !p.incomplete && !p.items.isEmpty();
     }
     String key(PhoneActions.Item i){
         if(i.label.isEmpty() || !i.ops.contains("tap") || i.node.isSelected() || i.node.isEditable() ||
-            !(i.navigation() || i.label.matches(PhoneActions.READ_NAV)))return "";
+            !i.navigation())return "";
         return hash(version+"|"+i.node.getViewIdResourceName()+"|"+i.label);
     }
     String frame(PhoneActions.Page p){
@@ -81,7 +81,7 @@ final class NavigationTrail {
             if(!arrived){stopped=true;return false;}
         }
         JSONObject edge=edges.get(from);
-        if(edge==null || !visited.add(from) || visited.contains(edge.getString("to"))){stopped=true;return false;}
+        if(edge==null || !route.enter(from,edge.getString("to"))){stopped=true;return false;}
         stopped=true;
         String via=edge.getString("via");
         PhoneActions.Item old=find(p,via);
@@ -95,7 +95,7 @@ final class NavigationTrail {
         AccessibilityNodeInfo button=a.clickable(now.node);
         if(button==null || !button.refresh() || !button.isVisibleToUser() || !button.isEnabled() ||
             button.getWindowId()!=p.window || !now.node.refresh() || !via.equals(key(now)) ||
-            !button.equals(a.clickable(now.node)) || !button.performAction(AccessibilityNodeInfo.ACTION_CLICK))return false;
+            !button.equals(a.clickable(now.node)) || !a.driver.perform(button,"tap",null))return false;
         pending=edge;stopped=false;start=SystemClock.elapsedRealtime();
         a.later(360);
         return true;

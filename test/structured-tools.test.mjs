@@ -138,3 +138,18 @@ test('分享超过三十秒仍只读跟进一次，重复回执不能重复派�
   socket.emit('message',packet)
   assert.equal(opened,1)
 })
+
+test('翻页时沿用原页大小，重启后保持范围，筛选变化不可继承',async()=>{
+  const file=process.env.HER_HOME+'/'+randomUUID()+'.json',calls=[]
+  const clients={folo:async args=>{calls.push(args);return timeline}}
+  const run=()=>taskHub({memory:{toolResults:resultStore({file})},clients}).turn({})
+  const first=await run()(f('entries.search',{query:'文章',limit:8}))
+  const next=await run()(f('entries.search',{query:'文章',limit:20,cursor:first.meta.cursor}))
+  assert.equal(next.status,'completed')
+  assert.equal(next.meta.limit,8)
+  assert.equal(calls.at(-1)[2],'8')
+  assert.equal(calls.at(-1).at(-1),'page2')
+  const invalid=await run()(f('entries.search',{query:'别的',limit:20,cursor:next.meta.cursor}))
+  assert.equal(invalid.error.code,'stale_ref')
+  assert.equal(calls.length,2)
+})

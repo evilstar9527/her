@@ -1,3 +1,5 @@
+import {policy} from '../tasks/projects.mjs'
+import {pool} from './nodes/coordinator.mjs'
 import {migrate} from '../infrastructure/storage/state.mjs'
 // her chat 负责常驻进程的装配、并发、心跳和退出。
 // channels/feishu 提供收件与卡片，tasks/threads 和 tasks/run-session 管理工作话题。
@@ -11,7 +13,7 @@ import {migrate} from '../infrastructure/storage/state.mjs'
 //   onToolResult(cur)             运行中工具结果回来（读 outbox 事件）
 //   onRunEnd(cur, res, { ok })    结果卡片之前（await，按顺序）；onReplied(cur, res, out) 结果卡片之后
 //   statusLines() → /status 的行；inflight() → 进行中的 Promise（空闲判断、退出前等待）
-import { chooseRoute } from '../tasks/work-route.mjs'
+import { chooseRoute,chooseDevice } from '../tasks/work-route.mjs'
 import { classifyFollowup, liveStatus } from '../tasks/followup.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -23,13 +25,13 @@ import { STATE_FILE, LOCK_FILE, helpText, loadState, saveState, markProcessed, n
 import { buildChatContext, handoff } from '../memory/work-context.mjs'
 import { findTranscript } from '../infrastructure/terminal/handoff.mjs'
 import { runClaude, runCodex, killOrphanGroup, mailServer } from '../tools/work/runner.mjs'
-import { FALLBACK_STATE } from '../infrastructure/models/fallback.mjs'
+import { FALLBACK_STATE } from '../infrastructure/models/gateway.mjs'
 import { RESTART_FLAG, spawnRestartChat } from '../infrastructure/deploy.mjs'
 import { feishuIO, stdoutIO } from '../channels/feishu/io.mjs'
 import { cardMethods } from '../channels/feishu/cards.mjs'
 import { threadMethods, upgradeThreads } from '../tasks/threads.mjs'
 import { intakeMethods } from '../channels/feishu/intake.mjs'
-import { runSession, effortOf, effortDefaultText } from '../tasks/run-session.mjs'
+import { recoverSession, runSession, effortOf, effortDefaultText } from '../tasks/run-session.mjs'
 import { companionCap } from '../channels/feishu/caps/companion.mjs'
 import { schedulesCap } from '../channels/feishu/caps/schedules.mjs'
 import { mailCap } from '../channels/feishu/caps/mail.mjs'
@@ -54,11 +56,11 @@ export class ChatDaemon {
   // 能力模块的选项（null = 不接，测试默认）：companion（core/control.mjs 的 chatCompanion()）、mail（tools/mail/index.mjs 的 chatMail()）、mcpBridge、
   //   mailPoll { fn, everyMs }、gate（life/initiative/index.mjs 的 chatGate()）、health、restartFlag / restartFn、brainInbox；
   //   schedulesFile / runSchedules（只有真正在线的守护进程到点执行）/ configFile / jobsStateFile（/cron 列内置任务用）
-  constructor({ io, cfg = config.chat, stateFile = STATE_FILE, runFn = runClaude, followupFn = classifyFollowup, claudeBin = null, routeFn = !claudeBin && runFn === runClaude && process.env.HER_OFFLINE !== '1' ? chooseRoute : null, now = () => Date.now(), catchUp = true, larkCmd = null,
+  constructor({ io, attachRemote, cfg = config.chat, stateFile = STATE_FILE, runFn = runClaude, followupFn = classifyFollowup, claudeBin = null, routeFn = !claudeBin && runFn === runClaude && process.env.HER_OFFLINE !== '1' ? chooseRoute : null, now = () => Date.now(), catchUp = true, larkCmd = null,
     contextFn = null, handoffFn = null, botId = config.feishu.appId, projectsRoot = CLAUDE_PROJECTS, mcpConfig = true, companion = null, personal = null, mailPoll = null, mcpBridge = null, mail = null,
     schedulesFile = SCHEDULES_FILE, runSchedules = false, configFile = CONFIG_FILE, jobsStateFile = JOBS_STATE_FILE,
     fallbackFn = config.llm.fallback?.enabled && process.env.HER_OFFLINE !== '1' ? runCodex : null, fallbackState = FALLBACK_STATE, gate = null, health = null, restartFlag = null, restartFn = null, brainInbox = null, partialHandoffs = null } = {}) {
-    Object.assign(this, { io, cfg, stateFile, runFn, followupFn, routeFn, claudeBin, now, botId, projectsRoot, mcpConfig, companion, mail, fallbackFn, fallbackState, partialHandoffs })
+    Object.assign(this, { io, attachRemote, cfg, stateFile, runFn, followupFn, routeFn, claudeBin, now, botId, projectsRoot, mcpConfig, companion, mail, fallbackFn, fallbackState, partialHandoffs })
     this.dir = path.dirname(stateFile)
     this.outboxRoot = path.join(this.dir, 'outbox')
     this.runsFile = path.join(this.dir, 'runs.jsonl')
@@ -85,7 +87,7 @@ export class ChatDaemon {
     this.idleWaiters = []
     this.icon = null // Companion 头像 image_key（companion 模块启动时取、定期刷新）
     this.contextFn = contextFn || ((o) => buildChatContext({ now: new Date(this.now()), transcriptOf: (sid, t) => findTranscript(sid, t.cwd || this.cfg.cwd, this.projectsRoot), ...o }))
-    this.handoffFn = handoffFn || ((s) => handoff(s))
+    this.handoffFn = handoffFn || personal?.handoff || ((s) => handoff(s,{askFn:personal?.summarize}))
     this.handoffs = new Map() // threadKey → 进行中的交接摘要 Promise
     this.partialKeys = new Set() // 其中是增量交接（话题还开着）的
     // 顺序有意义：onMessage / statusLines / onBeforeRun 的合并 / onReplied（附件在语音前）/ 心跳（待重启在定时任务前）都按这个顺序
@@ -111,8 +113,9 @@ export class ChatDaemon {
     this.state.supportsIdleRestart = !!this.cap?.restart
     this.state.queue = this.queue.map(persistJob)
     // 最终结果发出去就不算"运行中"了：之后（删表情时）被杀，重启不会再报一次"被中断"
-    this.state.running = [...this.running.values()].filter((c) => !c.replied).map((c) => ({ messageId: c.job.messageId, threadKey: c.job.threadKey, startedAt: c.startedAt, pgid: c.handle?.pid ?? null, reactionId: c.job.reactionId ?? null, cardId: c.job.cardId ?? null }))
-    try { saveState(this.state, this.stateFile) } catch (e) { log(`chat 保存状态失败：${e.message}`) }
+    this.state.running = [...this.running.values()].filter((c) => !c.replied).map((c) => ({ messageId: c.job.messageId, threadKey: c.job.threadKey, startedAt: c.startedAt, pgid: c.handle?.pid ?? null,
+      ...(c.execution&&!c.finished?{execution:c.execution,job:persistJob(c.job),effort:c.effort,followups:c.followups}:{}), reactionId: c.job.reactionId ?? null, cardId: c.job.cardId ?? null }))
+    try { saveState(this.state, this.stateFile) } catch (e) { log(`chat 保存状态失败：${e.message}`); return false }
   }
 
   serial(fn) {
@@ -223,6 +226,12 @@ export class ChatDaemon {
     const i = this.queue.indexOf(job)
     if (i < 0) return 'cancelled'
     if (this.running.get(job.threadKey) !== cur || cur.finished || cur.stopReason || this.stopping) return null
+    if(intent==='clarify'){
+      this.queue.splice(i,1)
+      this.save()
+      await this.reply(job.messageId,'确认任务操作','当前任务仍在运行。你是要停止本轮，还是只补充要求？','blue',{inThread:true})
+      return 'answered'
+    }
     const status = intent === 'runtime' || intent === 'progress'
     const stop = intent === 'stop'
     if (!status && !stop && !this.steer(cur, job.text, intent === 'redirect')) {
@@ -252,7 +261,7 @@ export class ChatDaemon {
     if (cur.job.group) return false
     if (!cur.handle && !cur.engine && !this.claudeBin && this.runFn === runClaude) {
       (cur.early ||= []).push(text)
-    } else if (!cur.handle && cur.route === 'codex') {
+    } else if (!cur.handle && cur.route === 'codex' && redirect) {
       (cur.pendingInput ||= []).push({ text, interrupt: redirect })
     } else if (!cur.handle?.steer?.(text, redirect)) return false
     cur.followups ||= []
@@ -315,13 +324,13 @@ export class ChatDaemon {
     this.queue = this.queue.filter((j) => !hit(j.threadKey))
     for (const j of dropped) { // 取消掉的排队任务所在话题从没跑起来过（没有会话）：删掉这条空记录，免得挂在 /status 里、被 /c 选中
       const th = this.thread(j.threadKey)
-      if (th?.status === 'open' && !th.sessionId && !th.turns && !this.running.has(th.key) && !this.queue.some((q) => q.threadKey === th.key)) delete this.threads[th.key]
+      if (th?.status === 'open' && !th.deferredHandoffs?.length && !th.sessionId && !th.turns && !this.running.has(th.key) && !this.queue.some((q) => q.threadKey === th.key)) delete this.threads[th.key]
     }
     this.save()
     const stopped = []
     for (const [key, cur] of this.running) if (hit(key) && !cur.stopReason && !cur.finished) { cur.stopReason = 'stopped'; cur.handle?.stop('stopped'); stopped.push(cur) }
-    await r('已停止', [
-      stopped.length ? stopped.map((c) => `已终止「${this.thread(c.job.threadKey)?.title || preview(c.job.text, 30)}」（运行了 ${fmtDuration(this.now() - c.startedAt)}）。`).join('\n') : (inThread ? '本话题没有运行中的任务。' : '当前没有运行中的任务。'),
+    await r(stopped.length?'已请求停止':'已处理', [
+      stopped.length ? stopped.map((c) => `已请求停止「${this.thread(c.job.threadKey)?.title || preview(c.job.text, 30)}」（运行了 ${fmtDuration(this.now() - c.startedAt)}）。`).join('\n') : (inThread ? '本话题没有运行中的任务。' : '当前没有运行中的任务。'),
       `清空排队 ${dropped.length} 条${dropped.length ? '（没有执行，需要的话重发）：' : '。'}`,
       ...dropped.map((j) => `- ${preview(j.text, 40)}`),
     ].join('\n'))
@@ -387,7 +396,18 @@ export class ChatDaemon {
   // ---- 生命周期 ----
   async start() {
     fs.mkdirSync(this.dir, { recursive: true })
-    const interrupted = this.interrupted
+    // Reserve running topics before capability reconciliation. Never enqueue
+    // an interrupted payload: only the original socket can be attached.
+    const remote=[]
+    const interrupted=this.interrupted.filter(r=>{
+      if(!this.attachRemote||!r.execution||!r.job||!!r.job.group!==!!r.execution.summary||
+        r.job.threadKey!==r.threadKey||r.job.messageId!==r.messageId||
+        !this.thread(r.threadKey)||this.running.has(r.threadKey))return true
+      const cur={job:r.job,startedAt:r.startedAt,execution:r.execution,effort:r.effort,followups:r.followups}
+      this.running.set(r.threadKey,cur)
+      remote.push(cur)
+      return false
+    })
     this.interrupted = []
     const orphans = []
     if (interrupted.length) { // 上次被硬杀时正在跑的任务：残留的 claude 进程组先终止（否则会和下一条消息同时 --resume 同一会话），再告知，不自动重跑
@@ -402,6 +422,12 @@ export class ChatDaemon {
       this.save()
     }
     await Promise.all(this.caps.map((c) => c.onStart?.())) // Companion 头像（最多 5 秒）、到点的定时任务、邮箱 / 主动引擎第一轮
+    for(const cur of remote){
+      const key=cur.job.threadKey
+      cur.done=recoverSession(this,cur)
+        .catch(()=>log('SSH 恢复结果待核实，未重发'))
+        .finally(()=>{this.running.delete(key);this.save();this.pump()})
+    }
     this.sweep() // 补做没写完的交接（含升级前的旧会话）、闲置关闭、清理
     this.pump() // 恢复的排队
     for (const [i, r] of interrupted.entries()) {
@@ -430,15 +456,19 @@ export class ChatDaemon {
   async shutdown(signal) {
     if (this.stopping) return
     this.stopping = true
+    const draining=this.inflight().filter(Boolean)
+    const child=this.lark
+    if(child?.once&&child.exitCode==null&&child.signalCode==null)
+      draining.push(new Promise(resolve=>child.once('close',resolve)))
     this.emit('onShutdown')
     log(`chat 收到 ${signal}，退出`)
     for (const t of this.timers) { clearTimeout(t); clearInterval(t) }
     if (this.lark) { try { this.lark.kill('SIGTERM') } catch {} }
-    const curs = [...this.running.values()]
+    const curs = [...this.running.values()].filter(cur=>!(cur.execution&&this.attachRemote&&!cur.finished&&!cur.stopReason))
     for (const cur of curs) { cur.stopReason = 'shutdown'; cur.handle?.stop('shutdown') }
-    if (curs.length) {
+    if (curs.length||draining.length) {
       let t
-      await Promise.race([Promise.allSettled(curs.map((c) => c.done)), new Promise((r) => { t = setTimeout(r, 8000) })]) // launchd 默认 20 秒后 SIGKILL
+      await Promise.race([Promise.allSettled([...draining,...curs.map((c) => c.done)]), new Promise((r) => { t = setTimeout(r, 8000) })]) // launchd 默认 20 秒后 SIGKILL
       clearTimeout(t)
     }
     this.save()
@@ -465,7 +495,7 @@ export function parseChatArgs(argv) {
 const noSendIcon = (companion, noSend) => (companion && noSend ? { ...companion, iconKey: async () => null } : companion)
 
 // her chat 入口：拿锁 → 启动 → 事件流（lark-cli 或 stdin）。stdin 读完且队列跑完后退出。
-export async function runChat(argv = []) {
+export async function runChat(argv = [], requestTurn) {
   const opts = parseChatArgs(argv)
   // --no-send：这个进程里的 ask()（交接摘要等）兜底时也不推故障/恢复卡片（fallback.mjs 看 HER_NO_SEND）
   if (opts.noSend) process.env.HER_NO_SEND = '1'
@@ -476,6 +506,10 @@ export async function runChat(argv = []) {
   if(live && !opts.fakeClaude && process.env.HER_OFFLINE!=='1'){
     try{migrate()}catch(e){release();throw e}
   }
+  if(live&&process.env.HER_EDGE_DIR){
+    const {bindSummaryTools}=await import('../infrastructure/models/gateway.mjs')
+    bindSummaryTools(await import('../channels/mcp/brain-server.mjs'),await import('../channels/mcp/mail-server.mjs'))
+  }
   const mail = config.companion.enabled && config.companion.mail.enabled && live
   const { pollInbox } = mail ? await import('../tools/mail/outbound.mjs') : {}
   // mcp-bridge：假 claude（测试）不接；启动时先预热一次目录缓存（第一次拉要 1-2 秒），不等它
@@ -484,7 +518,8 @@ export async function runChat(argv = []) {
   // 邮箱：私聊会话挂 mail MCP（her mcp-mail）+ 草稿预览/「发」；凭据缺失时 tools() 返回空，不挂。--stdin / --no-send（调试）：「发」只走流程，不调 Gmail 发送（dryRun）
   const mailHooks = config.mail?.enabled && !opts.fakeClaude ? (await import('../tools/mail/index.mjs')).chatMail({ server: mailServer(), dryRun: !live }) : null
   const daemon = new ChatDaemon({
-    personal: live && !opts.fakeClaude && config.companion.enabled ? (await import('./runtime.mjs')).privateRuntime() : null,
+    ...(live&&process.env.HER_EDGE_DIR?{attachRemote:opts=>pool.run(opts),runFn:opts=>pool.run({...opts,choose:chooseDevice,engine:'claude',area:opts.area??policy.placement([],'claude').area}),fallbackFn:opts=>pool.run({...opts,choose:chooseDevice,engine:'codex'}),routeFn:chooseRoute}:{}),
+    personal: live && !opts.fakeClaude && config.companion.enabled ? (await import('./runtime.mjs')).privateRuntime(requestTurn) : null,
     io: opts.noSend ? stdoutIO() : feishuIO(), claudeBin: opts.fakeClaude, catchUp: live,
     companion: noSendIcon(chatCompanion(), opts.noSend), mailPoll: mail ? { fn: () => pollInbox(), everyMs: (config.companion.mail.pollMin || 5) * 60000 } : null,
     mcpBridge: tb ? () => tb.chatMcpBridge() : null, mail: mailHooks, runSchedules: live,

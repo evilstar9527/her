@@ -1,3 +1,4 @@
+import {measured} from './request.mjs'
 // Claude 兜底：中转站 / API / 认证 / 网络出问题时改用 Codex CLI（用户 的 ChatGPT 订阅，~/.codex/auth.json）。
 // 2026-12-14 12:30 中转开始拒绝请求（400 专用渠道限制），后台任务静默失败了几个小时 —— 所以：
 // - ask()（llm.mjs）：claude 非内容类失败 → 用 codex exec 再答一次（只读沙箱、关掉 shell，不加载用户 config.toml）
@@ -140,7 +141,7 @@ export async function askCodex(prompt, { model, system = '', timeoutMs = 10 * 60
   const t0 = Date.now()
   try {
     try {
-      await runFn(bin, codexAskArgs({ model: m, effort: cfg.effort, system, outFile }), { input: prompt, timeout: cfg.timeoutMs || timeoutMs, cwd, env: codexEnv(childEnv(), { HER_LLM: '1', HER_JOB: '1' }), group: true })
+      await measured(m,()=>runFn(bin, codexAskArgs({ model: m, effort: cfg.effort, system, outFile }), { input: prompt, timeout: cfg.timeoutMs || timeoutMs, cwd, env: codexEnv(childEnv(), { HER_LLM: '1', HER_JOB: '1' }), group: true }))
     } catch (e) {
       if (e.suspended) throw e
       throw new Error(`codex exec 失败（${e.code === 'TIMEOUT' ? '超时' : `exit ${e.code}`}）：${codexError(e.stderr || e.message)}`)

@@ -1,6 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.companion" android:versionCode="116" android:versionName="0.116">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.companion" android:versionCode="159" android:versionName="0.159">
   <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36"/>
   <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <uses-permission android:name="android.permission.CAMERA"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
@@ -18,7 +19,7 @@
     <action android:name="android.intent.action.MAIN"/>
     <category android:name="android.intent.category.LAUNCHER"/>
   </intent></queries>
-  <application android:label="her" android:allowBackup="false" android:icon="@drawable/companion" android:theme="@android:style/Theme.Material.NoActionBar" android:networkSecurityConfig="@xml/network">
+  <application android:label="her" android:allowBackup="false" android:icon="@mipmap/companion" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:networkSecurityConfig="@xml/network">
     <activity android:name=".History" android:windowSoftInputMode="adjustResize" android:exported="false"/>
     <activity android:name=".Talk" android:exported="true" android:launchMode="singleTask">
       <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>

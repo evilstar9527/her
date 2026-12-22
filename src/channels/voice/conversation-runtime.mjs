@@ -30,7 +30,7 @@ export function conversationRuntime({call,compactSpeech,agent,discard,jobs,sched
       let timeout
       try{
         background=await Promise.race([same?t.retrieval.pending:preload(t,t.user),
-          new Promise(resolve=>{timeout=setTimeout(()=>{record('recallSlow');resolve()},120)})])
+          new Promise(resolve=>{timeout=setTimeout(()=>{record('recallSlow');resolve()},65)})])
       }catch{record('recallUnavailable')}finally{clearTimeout(timeout)}
     }
     if(agent && !think)await pagesReady
@@ -82,6 +82,11 @@ export function conversationRuntime({call,compactSpeech,agent,discard,jobs,sched
         return literal(t,{literal:selected.answer})
       }
       t.chatting=t.dialogue=true
+      const transcript=selected.transcript??t.user
+      if(transcript!==t.user){
+        record('spellingCorrected')
+        call.previous=t.spokenUser=transcript
+      }
       releasePlan()
       if(!selected.unavailable){
         memory.recordVoice?.(t.key,t.user,t.at)
@@ -89,7 +94,7 @@ export function conversationRuntime({call,compactSpeech,agent,discard,jobs,sched
       }
       if(call.duplex)send('response.cancel')
       return literal(t,{literal:selected.answer,played:()=>{
-        if(!selected.unavailable)memory.saveVoice?.(t.key,t.user,selected.answer,t.at)
+        if(!selected.unavailable)memory.saveVoice?.(t.key,t.user,selected.answer,t.at,undefined,t.spokenUser)
       }})
     }
     return deviceTurn(t,selected,phrase,page)

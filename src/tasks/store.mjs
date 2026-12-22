@@ -1,6 +1,7 @@
 // One lifecycle per (executor, task, run). The runtime persists this ledger.
 // Executor checkpoints own resumable capabilities; the ledger never stores them.
-import {waiting,terminal,transition,workOutcome,acceptedState,planOutcome} from './lifecycle.mjs'
+import {createHash} from 'node:crypto'
+import {waiting,terminal,transition,workReceipt,acceptedState,planOutcome} from './lifecycle.mjs'
 export {waiting,expireRuns,workOutcome,mobileOutcome,acceptedState} from './lifecycle.mjs'
 
 export function taskStore({rows,save,now,epoch=()=>0}){
@@ -18,9 +19,7 @@ export function taskStore({rows,save,now,epoch=()=>0}){
       (x.status==='prepared'||previous!=null&&x.runId===previous&&
         ['pending','paused','unverified','partial'].includes(x.status)))
     if(!x)return
-    Object.assign(x,{runId,status:'pending',updatedAt:now(),deadline})
-    delete x.endedAt
-    save()
+    if(transition(x,'pending',now(),{deadline,successor:runId}))save()
   }
   // A crash can occur after enqueue and before the caller records the ID.
   // Both sides derive the same digest from the original dispatch key.
@@ -32,20 +31,21 @@ export function taskStore({rows,save,now,epoch=()=>0}){
     for(const job of jobs){
       if(!job.direct || job.key || job.tool || !Number.isFinite(job.id) || !Number.isFinite(job.at) || job.at<(epoch()??0) || now()-job.at>30*86400000 ||
           ledger.some(x=>x.executor==='work'&&x.runId===job.id))continue
-      const status=workOutcome(job)
+      const {status,taskId}=workReceipt(job)
       if(!status)continue
       const goalId='direct-'+job.id
       ledger.push({goalId,stepId:goalId,epoch:epoch(),at:job.at,tool:'work',operation:'start',
-        executor:'work',runId:job.id,taskId:'work:'+(job.root??job.id),workSpace:Array.isArray(job.project)?job.project:[],attempts:1,
+        executor:'work',runId:job.id,taskId,workSpace:Array.isArray(job.project)?job.project:[],attempts:1,
         status,...(waiting.has(status)?{}:{endedAt:job.endedAt??job.at})})
       changed=true
     }
     for(const row of ledger){
       if(row.executor==='work' && (waiting.has(row.status)||row.status==='unverified')){
         const job=byRun.get(row.runId)
-        if(!job || row.taskId!=='work:'+(job.root??job.id))continue
-        const status=workOutcome(job)
-        if(!terminal.has(status) || status===row.status)continue
+        if(!job)continue
+        const {status,taskId}=workReceipt(job)
+        if(row.taskId!==taskId||!status||status===row.status)continue
+        if(!terminal.has(status)&&!(waiting.has(row.status)&&waiting.has(status)))continue
         if(transition(row,status,now(),{endedAt:job.endedAt}))changed=true
         continue
       }
@@ -53,21 +53,38 @@ export function taskStore({rows,save,now,epoch=()=>0}){
          !['work','feishu','send'].includes(row.tool))continue
       const job=known.get(row.dispatchKey??row.goalId)
       if(!job)continue
-      const status=workOutcome(job)
+      const {status,taskId,runId,endedAt}=workReceipt(job)
       if(!status)continue
-      Object.assign(row,{status,executor:'work',taskId:'work:'+(job.root??job.id),runId:job.id})
-      if(waiting.has(status))delete row.endedAt
-      else row.endedAt=job.endedAt??now()
+      Object.assign(row,{executor:'work',taskId,runId})
+      transition(row,status,now(),{endedAt,deadline:waiting.has(status)?row.at+86400000:undefined})
       changed=true
     }
     if(changed)save()
   }
   // Read only persisted evidence, never use a task title or a different run.
-  function reconcileReceipts({mobile=[],plans=[]}){
+  function reconcileReceipts({mobile=[],plans=[],sessions=[]}){
     const phones=new Map(mobile.filter(x=>terminal.has(x.outcome)).map(x=>[x.runId,x]))
     const goals=new Map(plans.map(x=>[x.runId,x]))
     const changed=new Set()
     const ledger=rows()
+    // Receipt identity survives a crash between the executor returning and
+    // the ledger commit. An observed echo proves delivery, never goal completion.
+    if(sessions.length){
+      const index=new Map(sessions.map(s=>[createHash('sha256').update('app:'+s.taskId+':'+s.runId).digest('hex').slice(0,24),s]))
+      for(const row of ledger){
+        if(row.tool!=='session'||!['unverified','failed'].includes(row.status))continue
+        const s=index.get(row.goalId)
+        if(!s||row.status==='failed'&&s.delivery!=='rejected'||row.taskId&&row.taskId!==s.taskId||row.runId&&row.runId!==s.runId||
+           row.delivery==='rejected'||row.delivery==='cancelled'||row.delivery==='consumed'&&s.delivery!=='consumed')continue
+        const phase=s.delivery==='consumed'&&['running','completed','failed','interrupted'].includes(s.phase)&&
+          (!row.phase||row.phase==='running')?s.phase:row.phase
+        if(row.delivery===s.delivery&&phase===row.phase)continue
+        if(!['cancelled','queued','sent','consumed','unknown','rejected'].includes(s.delivery))continue
+        Object.assign(row,{taskId:s.taskId,runId:s.runId,executor:'session',delivery:s.delivery,...(phase?{phase}:{}),updatedAt:now()})
+        if(s.delivery==='rejected')transition(row,'failed',now())
+        changed.add(row)
+      }
+    }
     // Plans created before runtime registration have no parent row. Import
     // identity and timing only. Never invoke the planner or copy its prompt.
     const known=new Set(ledger.flatMap(x=>[x.taskId,x.goalId,x.dispatchKey]))
@@ -114,7 +131,8 @@ export function projectMobile(history,ledger){
     if(item.executor==='mobile' && terminal.has(item.status))outcomes.set(item.runId,item)
   }
   return history.map(row=>{
-    if(row.outcome||!['receipt','verified','unverified'].includes(row.state))return row
+    if(row.outcome)return {...row,state:acceptedState(row.state,row.outcome)}
+    if(!['receipt','verified','unverified'].includes(row.state))return row
     const entry=outcomes.get(row.runId)
     if(!entry||entry.taskId!==row.id)return row
     return {...row,state:acceptedState(row.state,entry.status),outcome:entry.status}

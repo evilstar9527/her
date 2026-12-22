@@ -2,3 +2,7 @@ node_modules/
 *.log
 .DS_Store
 .wrangler/
+
+# Python maintenance tools
+__pycache__/
+*.py[cod]

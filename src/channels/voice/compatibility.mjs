@@ -148,7 +148,7 @@ export function compatibility({agent,memory,scope,jobs,infer,call,record,discard
         discard(t)
       }
       if (call.screenClient && !decision && intent==='cancel') {
-        const result=operations.cancel(t.user,selected)
+        const result=await operations.cancel(t.user,selected)
         if(result==='ambiguous')return literal(t,{literal:'你想停哪个应用？'})
         if(result==='all')call.lastScreen=null
         return silence()
@@ -162,7 +162,7 @@ export function compatibility({agent,memory,scope,jobs,infer,call,record,discard
         if(call.planning!==pending || core.generation!==pending.generation)return
         if(call.closed){
           if(plan && pending.detached && core.online && pending.epoch===memory.memoryEpoch?.() && Date.now()<pending.until){
-            operations.start(plan)
+            await operations.start(plan)
           }
           return
         }
@@ -173,7 +173,7 @@ export function compatibility({agent,memory,scope,jobs,infer,call,record,discard
         }
         call.planning=null
         if (plan) {
-          const command=operations.start(plan)
+          const command=await operations.start(plan)
           if(!command)return literal(t,{literal:'手机暂时没有连上。'})
           call.lastScreen=null
           if(command.reviewTransfer)log('独立屏选餐 开始')

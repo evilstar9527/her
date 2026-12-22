@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.example.her.mac-agent</string>
+  <key>ProgramArguments</key><array><string>@NODE@</string><string>@HOME@/.her/mac-link/agent139/agent.mjs</string></array>
+  <key>ProcessType</key><string>Background</string>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardErrorPath</key><string>@HOME@/.her/mac-link/agent139/errors.log</string>
+</dict>
+</plist>

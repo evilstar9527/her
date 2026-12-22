@@ -42,9 +42,17 @@ else
 fi
 name=$(node -e 'const fs=require("node:fs"),p=process.argv[1]; const name=fs.existsSync(p)?JSON.parse(fs.readFileSync(p)).name:""; process.stdout.write(Buffer.from(name?.trim()||"her").toString("base64"))' "$brain/companion/card.json")
 mkdir -p "$out/res/xml" "$out/classes"
+if [[ -n "${HER_CLOUD_IP:-}" ]]; then
+  [[ "$HER_CLOUD_IP" =~ ^[0-9.]+$ ]]
+  mkdir -p "$out/res/raw"
+  cp "${HER_CLOUD_CERT:?missing public certificate}" "$out/res/raw/edge.pem"
+  printf '%s\n' '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/edge"/></trust-anchors></base-config></network-security-config>' > "$out/res/xml/network.xml"
+  echo "package org.example.companion; class Endpoint {static final String NAME=new String(android.util.Base64.decode(\"$name\",0),java.nio.charset.StandardCharsets.UTF_8);static final String URL=\"wss://$HER_CLOUD_IP/call\";}" > "$out/Endpoint.java"
+else
 echo "<network-security-config><base-config cleartextTrafficPermitted=\"false\"/><domain-config cleartextTrafficPermitted=\"true\"><domain>$host</domain></domain-config></network-security-config>" > "$out/res/xml/network.xml"
 port=$(node -p 'require(process.argv[1]).port' "$D/config.json")
 echo "package org.example.companion; class Endpoint {static final String NAME=new String(android.util.Base64.decode(\"$name\",0),java.nio.charset.StandardCharsets.UTF_8);static final String URL=\"ws://$host:$port/call\";}" > "$out/Endpoint.java"
+fi
 aapt2 compile --dir "$out/res" -o "$out/res.zip"
 aapt2 link -I "$lib" --manifest AndroidManifest.xml --java "$out" -o "$out/base.apk" "$out/res.zip"
 http="$D/okhttp-3.14.9.jar"

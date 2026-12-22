@@ -17,6 +17,7 @@ export function runRecord(res, { at = Date.now(), effort = null, mode = null, th
     stop: res.stopReason || null,
     elapsedMs: res.elapsedMs ?? null, firstTextMs: res.firstTextMs ?? null, shownMs,
     turns: res.result?.numTurns ?? null, toolCalls: res.toolCalls ?? null,
+    engine:res.provider==='codex'?'codex':'claude',cachedTokens:res.usage?.cached_input_tokens??null,
     costUsd: res.result?.costUsd ?? null, contextTokens: res.contextTokens ?? null, tb: !!tb,
   }
 }

@@ -19,6 +19,11 @@ function projectLayout(layout,ids){
   if(!layout)return {}
   const visible=id=>ids.has(id)
   const out={...layout,positions:layout.positions.filter(([id])=>visible(id))}
+  if(layout.hierarchy){
+    const {roles,siblings}=layout.hierarchy
+    out.hierarchy={roles:Object.fromEntries(Object.entries(roles).filter(([id])=>visible(Number(id)))),
+      siblings:siblings.map(row=>row.filter(visible)).filter(g=>g.length>1)}
+  }
   if(layout.groups)out.groups=layout.groups.map(g=>g.filter(visible)).filter(g=>g.length>1)
   if(layout.changes){
     const {added,changed,removed}=layout.changes

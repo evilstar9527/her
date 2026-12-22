@@ -1,3 +1,4 @@
+import {measured} from './request.mjs'
 // claude -p 封装：无工具、无 MCP、不加载用户设置、不持久化会话，cwd 固定在 ~/.her/run，输入走 stdin。
 // 不加载用户设置（--setting-sources ""）是为了不触发用户的 hooks/插件；但认证变量（ANTHROPIC_AUTH_TOKEN /
 // ANTHROPIC_BASE_URL 等）恰好写在 ~/.claude/settings.json 的 env 里，launchd 环境里没有，所以单独读出来注入。
@@ -124,7 +125,7 @@ async function askClaude(prompt, { model, system, timeoutMs, tries, mcpConfig, a
     if (i > 0 && net) await net() // 第一次失败是因为断网了：不再重试
     let stdout
     try {
-      ({ stdout } = await run(bin, claudeArgs({ model, system, mcpConfig, allowedTools }), { input: prompt, timeout: timeoutMs, cwd: RUN_DIR, env, group: true }))
+      ({ stdout } = await measured(model,()=>run(bin, claudeArgs({ model, system, mcpConfig, allowedTools }), { input: prompt, timeout: timeoutMs, cwd: RUN_DIR, env, group: true })))
     } catch (e) {
       if (e.suspended) throw e
       throw describeClaudeFailure({ code: e.killed ? 'TIMEOUT' : e.code, stdout: e.stdout, stderr: e.stderr })

@@ -1,3 +1,5 @@
+import {existsSync,readFileSync} from 'node:fs'
+import {join} from 'node:path'
 // Repository labels are metadata, never paths supplied to a shell.
 export function projectName(value){
   if(typeof value!=='string')throw Error('invalid project')
@@ -18,7 +20,9 @@ export function projectMatch(filter,labels){
 export function projectRoute(labels){
   const names=projects(labels)
   if(!names.length)return
-  if(scopesOf(names).some(x=>x!=='alpha'))return 'codex'
+  const areas=scopesOf(names)
+  if(areas.some(x=>policy.engine(x)==='codex'))return 'codex'
+  if(names.every(x=>policy.engine(x)==='claude'))return 'ubuntu'
   if(names.every(x=>x.startsWith('demo-')||['alpha','example-org'].includes(x)))return 'ubuntu'
   if(names.some(x=>x.startsWith('demo-')))return 'codex'
 }
@@ -32,11 +36,43 @@ export function repoLabels(cwd){
 
 // Scope is an ownership boundary. Repository names are useful evidence for
 // existing sessions, never a list of directories the executor must edit.
-export const workAreas=Object.freeze({
-  alpha:'ALPHA（Example-Org 产品，demo_* 和 demo-* 系列仓库）',
-  studio:'Studio（第二工作区，~/studio 下的相关仓库）',
-  personal:'个人事务和个人项目（含 Companion / her）'
-})
+const defaults={
+  alpha:{description:'ALPHA（Example-Org 产品，demo_* 和 demo-* 系列仓库）',engine:'claude',legacyDevice:'ubuntu'},
+  studio:{description:'Studio（第二工作区，~/studio 下的相关仓库）',engine:'codex',legacyDevice:'mac'},
+  personal:{description:'个人事务和个人项目（含 Companion / her）',engine:'codex',legacyDevice:'mac'}
+}
+// These are routing preferences only. The SSH registry independently authorizes
+// each device, engine and root. Never infer a new device for a resumed writer.
+export function workspacePolicy(entries={}){
+  const registry={...defaults}
+  for(const [area,item] of Object.entries(entries)){
+    if(!/^[a-z][a-z0-9_-]{0,47}$/.test(area)||!['codex','claude'].includes(item?.engine)||
+      !item.description?.trim()||item.description.length>300||
+      item.legacyDevice&&!/^[a-z][a-z0-9_-]{0,47}$/.test(item.legacyDevice))throw Error('invalid workspace policy')
+    registry[area]={...defaults[area],...item}
+  }
+  const descriptions=Object.fromEntries(Object.entries(registry).map(([k,v])=>[k,v.description]))
+  function placement(areas,engine){
+    const selected=areas.filter(a=>Object.hasOwn(registry,a)&&registry[a].engine===engine)
+    const area=selected.find(a=>!Object.hasOwn(defaults,a))??selected[0]??(engine==='claude'?'alpha':'personal')
+    return {area,engine,legacyDevice:registry[area].legacyDevice}
+  }
+  return {descriptions,placement,engine:area=>registry[area]?.engine}
+}
+const policyFile=process.env.HER_EDGE_DIR&&join(process.env.HER_EDGE_DIR,'routing.json')
+export const policy=workspacePolicy(policyFile&&existsSync(policyFile)?JSON.parse(readFileSync(policyFile,'utf8')):{})
+export const workAreas=Object.freeze(policy.descriptions)
+export function executionTarget(job,t,engine){
+  if(t.sessionTarget){
+    const {area,device,engine:expected}=t.sessionTarget
+    if(engine!==expected||!device||!area)throw Error('session target mismatch')
+    return {area,device}
+  }
+  const areas=scopesOf(job.workSpace?.length?job.workSpace:job.project?.length?job.project:t.project)
+  const target=policy.placement(areas,engine)
+  if(t.sessionId&&t.executionArea)target.area=t.executionArea
+  return {area:target.area,device:t.device||(t.sessionId?target.legacyDevice:undefined)}
+}
 export function workScopes(value){
   const areas=projects(value)
   if(areas.some(x=>!Object.hasOwn(workAreas,x)))throw Error('invalid work scope')

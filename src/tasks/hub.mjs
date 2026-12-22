@@ -1,12 +1,15 @@
-import {practice,measurement,obstacle} from './practice.mjs'
+import {workControl} from './control.mjs'
+import {excerpt} from './workspaces.mjs'
+import {boardReader} from './board.mjs'
 import {research} from './research.mjs'
-import {randomUUID} from 'node:crypto'
+import {randomUUID,createHash} from 'node:crypto'
 import {mobileDialogue} from '../tools/mobile/dialogue.mjs'
 import {directWechatEnabled} from '../tools/mobile/messages.mjs'
-import {reviewCoverage} from '../mind/evaluator.mjs'
-import {goalStatus,independent,taskIdentity} from './goals.mjs'
+import {safeRead} from './evidence.mjs'
+import {reviewWork,reviewCoverage} from '../mind/evaluator.mjs'
+import {independent} from './goals.mjs'
 import {taskState} from './state.mjs'
-import {selectRows,card,latest,runEvidence} from './overview.mjs'
+import {latest} from './overview.mjs'
 import {agentRuntime,agentLoop} from './runtime.mjs'
 import {resultStore} from './results.mjs'
 import {structuredTools} from './structured.mjs'
@@ -15,7 +18,7 @@ import {personalTools,reminderTurn} from './personal.mjs'
 import {memoryTurn} from './memory.mjs'
 import {projectMatch} from './projects.mjs'
 import {availableTools,request,sharedTool} from './contract.mjs'
-import {matches,sessions} from './sessions.mjs'
+import {sessions} from './sessions.mjs'
 import {outbound} from '../tools/work/policy.mjs'
 import {containsSecret,MASK} from '../infrastructure/util.mjs'
 import {appKey} from '../tools/mobile/app-pages.mjs'
@@ -26,7 +29,7 @@ const focus=new WeakMap()
 
 // The adapters own state and receipts. References are scoped to the executor.
 // Observation never acquires a write capability on an external session.
-export function taskHub({core,memory,mobile,feed,clients,background=false,checkCoverage=reviewCoverage,external=sessions,record=()=>{},version=()=>6}){
+export function taskHub({core,memory,mobile,feed,clients,background=false,checkCoverage=reviewCoverage,checkResults=reviewWork,external=memory.nodes?.discover??sessions,record=()=>{},version=()=>6}){
   const results=memory.toolResults??resultStore({epoch:memory.memoryEpoch})
   const structured=structuredTools(clients)
   const agent=memory.agent??agentRuntime({epoch:memory.memoryEpoch})
@@ -47,6 +50,7 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
       .map(x=>byId.get(x.id))
     const pinned=focus.get(core)
     if(pinned && pinned.epoch===memory.memoryEpoch?.()){
+      if(pinned.selected&&pinned.until>Date.now())rows.unshift(pinned.selected)
       for(const [id,run] of pinned.refs){
         const item=byId.get(id)
         if(item && item.runId===run)rows.unshift({...item,lastObserved:true})
@@ -54,87 +58,8 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
     }
     return [...new Map(rows.reverse().map(x=>[x.id,x])).values()].reverse()
   }
-  async function collect({scope,target,query,state,workSpace,project=workSpace},{signal,textChannel,localOnly,paired,longPlan}={}){
-    const epoch=memory.memoryEpoch?.()
-    const index=memory.workspaceIndex
-    const wanted=project
-    if(index)project=undefined
-    const sources=[],unavailable=[]
-    if(['work','sessions','all'].includes(scope) && !target?.startsWith('work:') && (!localOnly||target?.startsWith('herdr:')||target?.startsWith('codex:'))){
-      const publish=!target&&!query&&!wanted?.length&&scope==='all'?stateReader.scan():null
-      const other=await Promise.resolve().then(()=>external({query,target,project,paired,...(index?{evidence:index.evidence}:{})})).catch(()=>({items:[],unavailable:['外部会话']}))
-      signal?.throwIfAborted()
-      publish?.(other.items)
-      sources.push(other.items)
-      unavailable.push(...(other.unavailable??[]))
-    }
-    signal?.throwIfAborted()
-    if(epoch!==memory.memoryEpoch?.())throw Error('stale observation')
-    const board=scope==='life'?null:stateReader.snapshot({includeTitle:!textChannel})
-    if((!project?.length||project.includes('personal')) && (scope==='mobile'||scope==='all'))
-      sources.push(board.phone.filter(x=>matches(query,x.id,x.app,x.goal,x.summary,x.execution,query&&!textChannel&&!longPlan?memory.taskDialog?.context?.(x.id)?.original:undefined)))
-    if(scope==='life' && (!project?.length || project.includes('personal'))){
-      sources.push((memory.lifePlans?.()||[]).filter(x=>matches(query,x.id,x.text))
-        .map(x=>({...x,workSpace:['personal'],tool:'life',readOnly:true})))
-    }
-    if(scope==='work'||scope==='sessions'||scope==='all'){
-      if(!memory.taskObserve && !memory.taskSnapshot)unavailable.push('工作入口')
-      sources.push(query?latest(workRows({includeTitle:!textChannel,target,project,query})).flatMap(hit=>{
-        const current=board.work.find(x=>x.id===hit.id)
-        return current && projectMatch(project,current.project)?[current]:[]
-      }):board.work.filter(x=>projectMatch(project,x.project)))
-    }
-    if(scope==='all')sources.push(board.tools.filter(x=>(!project?.length||x.tool==='plan'&&projectMatch(project,x.workSpace))&&matches(query,x.id,x.tool,x.operation,x.title)))
-    let all=sources.flat().filter(x=>!target||x.id===target)
-    if(index){
-      if(!target && !query && scope==='all' && !localOnly)void index.update(all).catch(()=>record('workspaceClassificationFailed'))
-      all=all.map(index.decorate).filter(x=>projectMatch(wanted,x.workSpace)||projectMatch(wanted,x.project))
-    }
-    return {...selectRows(all,state),unavailable}
-  }
-  async function overview(){
-    const board=await collect({scope:'all'},{paired:true})
-    const tasks=selectRows(board.items.filter(x=>!x.readOnly))
-    const sessions=selectRows(board.items.filter(x=>x.readOnly))
-    const progress=agent.progress?.()
-    const insights={mobile:practice(phoneRows()),review:core?.reviewed?.(),progress}
-    return {insights,list:{...board,items:board.items.map(card)},tasks:{...tasks,items:tasks.items.map(card)},sessions:{...sessions,items:sessions.items.map(card)},unavailable:board.unavailable}
-  }
-  async function detail(id){
-    const {items,unavailable}=await collect({scope:'all',target:id},{localOnly:true,paired:true})
-    const current=items[0]
-    if(!current)return unavailable.length?{unavailable}:null
-    if(current.tool==='plan')return {task:card(current),...memory.horizon.detail(id)}
-    let runs
-    if(id.startsWith('work:'))runs=memory.taskDetail?.(id)
-    else if(current.app || id.startsWith('mobile:')){
-      runs=phoneRows().filter(x=>x.id===id).map(x=>{
-        const stats=x.learning
-        const goal=x.goal||x.action
-        const result=x.summary||({verified:'手机已核实操作结果',receipt:'已收到设备回执，最终结果未核实',interrupted:'操作中断，未核实结果','not-dispatched':'操作未派发'})[x.state]
-        return {runId:x.runId,at:x.at,endedAt:x.endedAt,goal,state:x.state,result:[result||x.status,x.execution].filter(Boolean).join('\n')||undefined,acceptance:x.outcome,
-          metrics:measurement(x),status:x.status,process:stats?'操作 '+stats.steps+' 步，复用 '+stats.reused+' 步，恢复 '+stats.resumes+' 次':undefined}
-      })
-    }else if(!current.readOnly){
-      runs=agent.snapshot().filter(x=>taskIdentity(x)===id).reverse().map(x=>({
-        at:x.at,endedAt:x.endedAt,state:x.status,goal:x.tool+' · '+x.operation,
-        result:[x.resultCount!=null?'返回 '+x.resultCount+' 条记录':({completed:'已执行完成',failed:'执行失败',unverified:'未核实结果',partial:'只完成了部分目标'})[x.status],runEvidence(x).execution].filter(Boolean).join('\n')||undefined,
-        metrics:{attempts:x.attempts,advice:x.advice,reason:obstacle(x)},
-        process:x.operation+' · 尝试 '+x.attempts+' 次'+(x.replanned?' · 已调整方案':'')
-      }))
-    }
-    let options={}
-    if(id.startsWith('work:'))options=memory.taskOptions?.(id)||{}
-    else if(current.app && current.resumable && current.goal){
-      options={version:current.runId,actions:current.state==='paused'?['pause']:current.state==='running'?['pause','add','redirect']:['resume','add','redirect']}
-    }
-    const ledger=agent.snapshot()
-    const match=ledger.findLast(x=>x.taskId===id)
-    const siblings=match?.required?ledger.filter(x=>x.goalId===match.goalId):[]
-    const goal=siblings.length?{id:match.goalId,status:goalStatus(siblings),
-      steps:siblings.map(({stepId,taskId,tool,status})=>({stepId,taskId,tool,status}))}:undefined
-    return {task:card(current),...(goal?{goal}:{}),runs:runs||[],original:runs?.at(-1)?.original,...options}
-  }
+  const {collect,overview,detail}=boardReader({stateReader,memory,core,agent,external,record})
+  const resolved=(value,done)=>value?.then?value.then(done):done(value)
   function change(data,action,text,key){
     const {id,app}=data.task
     if(data.task.tool==='plan')return memory.horizon.change(id,data.version,action,text)
@@ -143,13 +68,12 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
     if(!task?.resumable||task.runId!==data.version||!task.goal||task.state!==data.task.state)return '手机任务状态变化，请刷新。'
     if(action==='pause'){
       if(core.plans.get(task.runId)?.taskId!==id)return '该任务已结束。'
-      return mobile.cancel(text,{app:appKey(app),runId:task.runId})==='selected'?'已暂停，保留了只读目标。':'未能暂停。'
+      return resolved(mobile.cancel(text,{app:appKey(app),runId:task.runId}),v=>v==='selected'?'已暂停，保留了只读目标。':'未能暂停。')
     }
     const goal=action==='resume'?task.goal:task.goal+'\n'+(action==='add'?'补充要求':'调整方向')+'：'+text
     const result=phone({operation:action==='resume'?'resume':'update',app,target:id,goal,context:'仅继续原只读任务，不执行写操作。',access:'read'},
       {utterance:text,observed:[task]})
-    return result.literal
-
+    return resolved(result,v=>v.literal)
   }
   async function observe(input,env){
     if(input.scope==='growth')return {items:[],growth:agent.progress(input.workSpace),unavailable:[]}
@@ -157,26 +81,61 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
     const {items:all,total,counts,unavailable}=await collect(input,env)
     const items=all.slice(0,24)
     const diagnostics={scope:input.scope,state:input.state||'all',filtered:!!input.query,counts,unavailable}
-    if(!env.longPlan)focus.set(core,{epoch,refs:items.filter(x=>!x.readOnly).slice(0,6).map(x=>[x.id,x.runId])})
-    return {items,total,counts,unavailable,truncated:total>items.length,meta:{diagnostics}}
+    const nodes=memory.nodes?.status()
+    let session,selected
+    if(nodes&&!env.textChannel&&!env.longPlan&&input.scope==='sessions'&&input.target&&
+       items.length===1&&items[0].readOnly&&!items[0].stale){
+      const page=await memory.nodes.page(input.target)
+      if(epoch!==memory.memoryEpoch?.())throw Error('stale observation')
+      env.signal?.throwIfAborted()
+      const events=(page?.events??[]).map(({role,text})=>({role,text:excerpt(text)})).filter(e=>e.text)
+      const user=events.findLast(e=>e.role==='user')
+      const recent=events.slice(-5)
+      if(user&&!recent.includes(user))recent.unshift(user)
+      session={id:input.target,unavailable:!page?.binding,total:page?.total,controls:page?.controls,recent}
+      if(page?.controls?.length)selected={...items[0],tool:'work',lastObserved:true,sessionControl:{
+        binding:page.binding,turn:page.turn,last:page.events.at(-1)?.uid,actions:page.controls}}
+    }
+    if(!env.longPlan)focus.set(core,{epoch,selected,until:Date.now()+300000,refs:items.filter(x=>!x.readOnly).slice(0,6).map(x=>[x.id,x.runId])})
+    return {items,total,counts,unavailable,...(nodes?{nodes,session}:{}),truncated:total>items.length,meta:{diagnostics}}
   }
-  function work(r,{key,utterance,revision,observed,longPlan}){
+  async function continueSession(r,key,selected,signal){
+    const stale={status:'blocked',literal:'会话状态已变化或节点不可用，请重新查看。'}
+    const data=await memory.taskDialog.detail(r.target)
+    signal?.throwIfAborted()
+    const s=data?.stream,expected=selected.sessionControl
+    if(!s||s.binding!==expected.binding||s.turn!==expected.turn||s.events.at(-1)?.uid!==expected.last)return stale
+    const action=workControl(r.operation,expected.actions,{busy:s.busy,desktop:r.target.startsWith('codex:')})
+    if(!action||!data.actions.includes(action))return stale
+    if(!['pause','stop'].includes(action)&&outbound(r.goal))return {status:'blocked',literal:'对外消息需要单独交代并确认。'}
+    const result=await memory.taskDialog.send(r.target,{action,text:r.goal,revision:data.revision,
+      key:createHash('sha256').update(key).digest('hex')},{compact:true,signal})
+    const literal=result.data?.submission?.answer??result.data?.turns?.at(-1)?.answer
+    return literal?{taskId:r.target,status:result.data?.submission?.delivery==='rejected'?'failed':'unverified',literal}:stale
+  }
+  function work(r,{key,utterance,revision,observed,longPlan,textChannel,signal}){
     if(longPlan&&r.operation==='start')return memory.planSubmit?.(key,r)??{status:'blocked',literal:'工作入口不可用。'}
     if(r.operation==='start'){
       if(r.target || !memory.voiceSubmit)return {literal:'未能建立新的工作会话。'}
       // Do not copy private conversational context or widen outbound permission.
       return core.watch(core.jobs.draft(key,r.goal,null,outbound(utterance)||outbound(r.goal),undefined,r.workSpace??r.project,...(memory.taskDialog?[utterance]:[])))
     }
+    const pinned=focus.get(core)
+    if(key&&!longPlan&&!textChannel&&memory.taskDialog&&pinned?.selected?.id===r.target&&r.target&&
+       pinned.epoch===memory.memoryEpoch?.()&&pinned.until>Date.now()&&
+       observed?.some(x=>x.id===r.target&&x.sessionControl?.binding===pinned.selected.sessionControl.binding))
+      return continueSession(r,key,pinned.selected,signal)
     const row=observed?.find(x=>x.id===r.target && !x.readOnly) ??
       (r.target && utterance.includes(r.target)?latest(workRows({target:r.target}))[0]:undefined)
     if(!row || row.id!==r.target || !(projectMatch(r.workSpace??r.project,row.project)||projectMatch(r.workSpace??r.project,row.workSpace)) || !r.target.startsWith('work:') || !memory.taskControl)
       return {literal:'没有找到唯一可管理的工作会话，请说明是哪一件。'}
     if(latest(workRows({target:r.target}))[0]?.runId!==row.runId || revision!==memory.taskRevision?.())return {literal:'任务状态刚刚变化，未修改，请重新核对。'}
-    const kind={stop:'stop',update:'redirect',resume:'resume'}[r.operation]
+    const kind=workControl(r.operation,['add','redirect','resume','stop'],{busy:row.group==='running'||row.state==='running'||row.active===true})
+    if(!kind)return {status:'blocked',literal:'这项操作当前不可用，未修改任务。'}
     if(kind!=='stop' && outbound(utterance))return {literal:'对外消息需要单独交代并确认。'}
     return core.jobs.manage({kind,id:row.runId??Number(r.target.slice(5)),text:kind==='stop'?'':r.goal},key)
   }
-  function phone(r,{utterance,previous,observed=[]}){
+  function phone(r,{utterance,previous,observed=phoneRows()}){
     if(version()<4)return {literal:'独立屏没有连接，未执行。'}
     const rows=phoneRows()
     const target=r.target && rows.find(x=>x.id===r.target)
@@ -184,7 +143,13 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
     if(!app || app.length>48 || r.target && (!target || target.app!==app ||
         !utterance.includes(r.target) && !observed.some(x=>x.id===target.id && x.runId===target.runId)))
       return {literal:'没有核对到对应的手机任务，请重新查看进度。'}
-    const live=[...core.plans.values()].find(p=>appKey(p.app)===app && !p.forgotten)
+    const [liveId,live]=[...core.plans].find(([,p])=>appKey(p.app)===app && !p.forgotten)??[]
+    // An inference can outlive a run. A new task may never evict a live one,
+    // even if the same app was idle at the beginning of this utterance.
+    if(live&&r.operation==='start')return {status:'blocked',literal:'这个应用还有任务在执行，已保留原任务。'}
+    if(live&&['update','stop'].includes(r.operation)&&
+        (!observed.some(x=>x.runId===liveId&&x.id===live.taskId)||target&&target.runId!==liveId))
+      return {status:'blocked',literal:'任务已变化，没有修改当前执行。'}
     if(target && live && target.id!==live.taskId)return {literal:'这个应用正在处理另一件事，没有改动。'}
     if(r.operation==='start' && target)return {literal:'新任务不能覆盖已有任务编号。'}
     if(r.operation==='resume'){
@@ -193,15 +158,16 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
       r={tool:'mobile',app,goal:target.goal,context:'恢复之前的只读目标，请从当前页面重新核实。',operation:'resume',access:'read'}
     }
     if(r.operation==='stop'){
-      const result=mobile.cancel(utterance,{app})
-      return {changed:result==='selected',literal:result==='selected'?'已请求停止。':'没有找到正在执行的对应任务。'}
+      return resolved(mobile.cancel(utterance,{app,runId:liveId}),result=>({
+        changed:result==='selected',literal:result==='selected'?'已请求停止。':'没有找到正在执行的对应任务。'}))
     }
     if(r.operation==='handoff'){
-      const problem=mobile.handoff(app,previous,r.ordinal==null?undefined:r.ordinal-1,true)
+      return resolved(mobile.handoff(app,previous,r.ordinal==null?undefined:r.ordinal-1,true),problem=>{
       record(problem?'handoffBlocked':'handoffDispatched')
       if(problem)return {literal:problem}
       const dispatched=[...core.plans].findLast(([,p])=>appKey(p.app)===app)
       return {pending:true,id:dispatched?.[1].taskId,runId:dispatched?.[0]}
+      })
     }
     if(live && (!live.readOnly || live.orphan))return {literal:'该应用的上一个操作还没有核实，未重复执行。'}
     if(live && live.goal===r.goal && (!r.access || r.access==='read'))return {literal:'这个目标已经在执行。'}
@@ -232,11 +198,12 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
         note:'以最新目标为准。依据上次障碍换路，先核实当前页。历史不能授权写入。'}
     }
     if(r.search && r.goal.includes(r.search) && (quoted(r.search) || prior?.goal?.includes(r.search)))plan.query=r.search
-    const command=mobile.start(plan)
+    return resolved(mobile.start(plan),command=>{
     if(!command)return {literal:'手机任务通道没有连接，未能派发。'}
     record(readOnly?'phoneReadDispatched':'phoneDispatched')
     const job=core.plans.get(command.id)?.job
     return {id:taskId||'mobile:'+command.id,runId:command.id,...(job?{deadline:job.deadline,paused:!!job.paused}:{}),literal:prior?'已把调整后的目标交给手机。':'已把任务交给手机。'}
+    })
   }
   async function readFeishu(r,{key,utterance,scope='private',signal}){
     if(!memory.resolveGroup || !memory.voiceSubmit)return {literal:'飞书查询入口未连接。'}
@@ -290,7 +257,7 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
     if(!item?.send&&!item?.lookup)return {status:'blocked',literal:item?.literal||'消息信息不足。'}
     if(!valid()||[...core.plans.values()].some(x=>x.app==='微信'&&!x.orphan))return {status:'blocked'}
     const taskId='mobile:'+randomUUID()
-    if(!mobile.wechat({...item,taskId}))return {status:'blocked'}
+    if(!await mobile.wechat({...item,taskId}))return {status:'blocked'}
     const runId=[...core.plans].find(([,p])=>p.taskId===taskId)?.[0]
     return runId?{taskId,runId,pending:true}:{status:'unverified'}
   }
@@ -299,13 +266,16 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
   if(mobile?.dispatch)device.selfCheck=()=>{
     if([...core.plans.values()].some(p=>p.selfCheck&&!p.orphan))return {status:'blocked'}
     const id=randomUUID(),taskId='mobile:'+id
-    return mobile.dispatch({id,selfCheck:true},{app:'手机自检',goal:'检查锁屏状态与电量',selfCheck:true,taskId})?
-      {pending:true,taskId,runId:id,deadline:core.plans.get(id)?.until}:{status:'blocked'}
+    return resolved(mobile.dispatch({id,selfCheck:true},{app:'手机自检',goal:'检查锁屏状态与电量',selfCheck:true,taskId}),sent=>sent?
+      {pending:true,taskId,runId:id,deadline:core.plans.get(id)?.until}:{status:'blocked'})
   }
   const internal=Symbol('life')
   function runLife(input,now){
-    return agentLoop({background:true,next:()=>({request:input}),
+    const result=agentLoop({background:true,next:()=>({request:input}),
       dispatch:r=>execute(r,{now,[internal]:true}),accept:output=>({output})})
+    if(input.operation==='reflect')Promise.resolve(result).then(
+      ()=>record('reflectionOK'),()=>record('reflectionFailure'))
+    return result
   }
   function execute(input,env={}){
     const r=request(input,{background:background||!!env[internal]})
@@ -371,7 +341,8 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
       if(requests.some(r=>r.tool==='selfCheck')&&!adapters.selfCheck)throw Error('phone check unavailable')
       if(env.textChannel&&requests.some(r=>!sharedTool(r.tool)))throw Error('unavailable tool')
       env.signal?.throwIfAborted()
-      const branches=session.batch(requests)
+      const verify=!!env.utterance&&requests.every(r=>isQuery(r.tool,r.operation))
+      const branches=session.batch(requests,verify)
       // Review is independent of the executors and cannot authorize a write.
       const audit=Promise.resolve().then(()=>checkCoverage(env.utterance,requests))
         .catch(()=>'unverified').then(session.coverage)
@@ -394,11 +365,25 @@ export function taskHub({core,memory,mobile,feed,clients,background=false,checkC
         return name+'，'+note
       })
       const coverage=await audit
+      // An accurate plan can still yield irrelevant data. Only evaluate a
+      // full set of verified reads. Delayed executors own their own receipts.
+      if(coverage==='completed'&&verify&&
+          results.every(v=>v?.meta?.runtime?.status==='completed')){
+        const proof=results.map((v,i)=>({goal:requests[i].goal,operation:requests[i].operation,
+          evidence:safeRead(v).slice(0,900)}))
+        const decision=await Promise.resolve().then(()=>checkResults({goal:env.utterance,
+          brief:JSON.stringify(proof),steps:{evidence:true}})).catch(()=>'unverified')
+        session.acceptResults(decision)
+      }
+      const acceptance=session.outcome()
+      if(coverage==='completed'&&['partial','unverified','failed'].includes(acceptance))
+        summaries.push('整体目标还没有通过验收')
       if(coverage==='partial'||coverage==='failed')summaries.push('分工可能遗漏或偏离了你的要求，我还不能确认整体完成')
-      return {goalId:session.goalId,coverage,literal:summaries.join('。'),results}
+      return {goalId:session.goalId,coverage,acceptance,literal:summaries.join('。'),results}
     }
     run.runtime=session
     return run
   }
-  return {runLife,stateReader,detail,change,overview,current,capture,execute,turn,references:results.references,experience:agent.experience}
+  const auditReads=()=>agent.auditReads?.(id=>memory.taskDialog?.context?.(id)?.original,checkResults)
+  return {auditReads,runLife,stateReader,detail,change,overview,current,capture,execute,turn,references:results.references,experience:agent.experience}
 }

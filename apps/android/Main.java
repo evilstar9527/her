@@ -79,7 +79,7 @@ public class Main extends Activity {
         if(Call.live!=null && !Call.live.ended && VoiceBar.show()){finish();return;}
         if(Call.live==null && !"正在连接".equals(Call.status)){
             if("通话已结束".equals(Call.status)){finish();return;}
-            if(!retry)Toast.makeText(this,Call.status+"，点麦克风重试",Toast.LENGTH_SHORT).show();
+            if(!retry)Notice.show(this,Call.status+"，点麦克风重试",false);
             retry=true;
         }
         handler.postDelayed(this::refresh,150);

@@ -24,6 +24,7 @@ export function structuredTools({search=searchPublic,world=readWorld,folo,feishu
   return async function run(r,env){
     const source=r.tool==='web'?'Bing News':r.tool==='folo'?'folo':'lark-cli'
     try{
+      if(r.cursor&&env.trace?.pageSize)r={...r,limit:env.trace.pageSize(r.cursor)}
       const result=await (r.tool==='web'?(r.operation==='news.search'?headlines(world,r.topic):search(r,env)):r.tool==='folo'?foloOperation(r,env,folo):feishu.read(r,env))
       env.signal?.throwIfAborted()
       return {...result,status:'completed',meta:{source,...result.meta}}

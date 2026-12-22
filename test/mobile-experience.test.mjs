@@ -147,11 +147,11 @@ test('a transient launch detour can teach a later entry without resuming replay 
   assert.doesNotMatch(readFileSync(file,'utf8'),/临时入口/)
 })
 
-test('verified landmarks survive feed changes, require unique controls and retire on drift',async()=>{
+test('verified navigation tolerates reorder and dynamic content, require unique controls and retire on drift',async()=>{
   const file=join(folder(),'landmarks.json')
   const open=()=>routes(file)('B站','看看B站音乐收藏夹',{readOnly:true})
   const view=(...labels)=>controls(...labels).map((n,id)=>({...n,id}))
-  const home=view('我的','首页','推荐')
+  const home=view('我的','首页','推荐','动态内容甲')
   for(let i=0;i<3;i++){
     const session=open()
     const e=session.observe(home,'home')
@@ -160,14 +160,15 @@ test('verified landmarks survive feed changes, require unique controls and retir
     session.observe(view('音乐','曲目'),'tracks',false,['个人列表入口','音乐列表入口'])
     session.finish(i>0)
   }
-  const changed=view('动态','我的','视频')
+  const changed=view('推荐','我的','首页','动态内容乙')
+  assert.ok(!open().observe(view('动态','我的','视频'),'redesign').fast)
   const session=open()
   assert.ok(!open().observe([...changed,...view('我的')],'duplicate').fast)
   assert.ok(!open().observe(changed,'skip',true).fast)
   const ready=session.observe(changed,'ready')
   assert.equal(ready.fast.id,1)
   ready.record({op:'tap',id:1},true)
-  assert.equal(session.observe(view('个人列表入口'),'profile').confirmed,true)
+  assert.equal(session.observe(view('音乐','曲目'),'profile').confirmed,true)
   const miss=open()
   miss.observe(changed,'ready').record({op:'tap',id:1},true)
   assert.ok(!miss.observe(view('验证'),'oops').confirmed)
@@ -196,7 +197,8 @@ test('a partial feed cannot spend or invalidate the full feed experience',()=>{
   const r=start()
   const partial=r.observe(feed(30),'loading')
   assert.ok(!partial.fast)
-  partial.record({op:'tap',id:0})
+  // A loading frame is an observation, never evidence of a click.
+  assert.equal(partial.confirmed,false)
   const complete=r.observe(feed(52),'ready')
   assert.equal(complete.fast.label,'我的')
   complete.record({op:'tap',id:0},true)
@@ -214,26 +216,23 @@ test('empty delivery scrolling escalates once to vision and never taps a product
   screen.cancel()
 })
 
-test('native paths are ordered, bounded, intent-specific and excluded from baseline hit counts',async()=>{
+test('only ordered receipts from an issued route can earn device hits',async()=>{
   const {deviceSteps}=await import('../src/tools/mobile/experience.mjs')
-  const {prepareScreen}=await import('../src/tools/mobile/screen.mjs')
-  const plan={app:'B站',goal:'看音乐收藏夹',readOnly:true,musicFolders:true}
-  const path=['我的','个人列表入口','音乐列表入口'].map(label=>({label,ms:13,cached:true}))
-  assert.deepEqual(deviceSteps(plan,path),path)
-  assert.deepEqual(deviceSteps({...plan,nearby:true,musicFolders:false},path),[])
-  assert.equal(deviceSteps(plan,[path[0],path[0]]).length,1)
-  assert.deepEqual(deviceSteps(plan,[{label:'发送',ms:5}]),[])
-  assert.ok(deviceSteps({...plan,baseline:true},path).every(r=>!r.cached))
-  assert.equal(prepareScreen({...plan,diagnostic:true,baseline:true}).command.baseline,true)
+  const offered=new Map([['a','b'],['b','c']])
+  const path=['a','b'].map(from=>({from,ms:13,ok:true}))
+  assert.deepEqual(deviceSteps(new Map(),path,'c'),[])
+  assert.deepEqual(deviceSteps(offered,[{from:'other',ok:true,ms:13}],'c'),[])
+  assert.deepEqual(deviceSteps(offered,path,'c'),path.map(r=>({...r,rejoined:false})))
+  assert.deepEqual(deviceSteps(offered,path,'c'),[])
 })
 
-test('delivery accepts a verified food channel hop only in sequence',async()=>{
+test('a stale, repeated or out-of-order hop cannot validate the rest of the route',async()=>{
   const {deviceSteps}=await import('../src/tools/mobile/experience.mjs')
-  const plan={readOnly:true,nearby:true}
-  const path=['外卖','美食','综合排序','距离最近'].map(label=>({label,ms:50,cached:true}))
-  assert.deepEqual(deviceSteps(plan,path),path)
-  assert.deepEqual(deviceSteps(plan,[path[2],path[1]]),[path[2]])
-  assert.deepEqual(deviceSteps({...plan,readOnly:false},path),[])
+  const row={from:'a',ok:true,ms:50}
+  for(const path of [[row],[row,row],[row,{...row,from:'c'}],[{...row,ms:-1}]]){
+    const steps=deviceSteps(new Map([['a','b'],['b','c']]),path,'c')
+    assert.deepEqual(steps.map(r=>r.ok),[false])
+  }
 })
 
 test('进展图识别绕回，模型改选另一入口，只有验收后才记录成功',async()=>{
@@ -416,10 +415,10 @@ test('只读语义对照禁用学习，同时保留设备标识和步骤预算',
   const r=mobileRuntime(folder(),{spawn:()=>child,choices:()=>assert.fail()})
   t.after(()=>r.cancel())
   r.guard(()=>++steps)
-  const plan={app:'哔哩哔哩',goal:'打开音乐收藏夹',readOnly:true,objective:true,baseline:true,freshMusic:true,semantic:{routine:'music',permission:{}}}
+  const plan={app:'哔哩哔哩',goal:'打开音乐收藏夹',readOnly:true,objective:true,baseline:true,freshEntry:true,semantic:{routine:'music',permission:{}}}
   const command=r.start(plan)
   assert.equal(command.baseline,true)
-  assert.equal(command.freshMusic,true)
+  assert.equal(command.freshEntry,true)
   assert.equal(init.diagnostic,true)
   assert.equal(init.familiar,undefined)
   await r.next({id:command.id,step:0,nodes:[]})
@@ -428,7 +427,7 @@ test('只读语义对照禁用学习，同时保留设备标识和步骤预算',
   assert.equal(continuation({...plan,job},10).baseline,true)
 })
 
-test('只有明确且唯一的已知收藏夹可启用手机复用',async t=>{
+test('收藏夹记忆不能凭空生成未经验证的路线',async t=>{
   const {EventEmitter}=await import('node:events')
   let choice=null
   const r=mobileRuntime(folder(),{spawn:()=>{
@@ -450,11 +449,12 @@ test('只有明确且唯一的已知收藏夹可启用手机复用',async t=>{
   choice=0
   const chosen=start('打开我平常听歌的那个收藏夹')
   await r.navigationReady(chosen.id)
-  assert.equal(chosen.reuseFolder,true)
+  assert.equal(chosen.reuseFolder,undefined)
+  assert.deepEqual(chosen.trail,[])
   const generic=r.start({app,goal,objective:true,readOnly:true,semantic:{permission:{}}})
   await r.navigationReady(generic.id)
-  assert.equal(generic.musicFolders,true)
-  assert.equal(generic.reuseFolder,true)
+  assert.equal(generic.musicFolders,undefined)
+  assert.equal(generic.reuseFolder,undefined)
   choice=null
   assert.equal(start('查看收藏夹列表').reuseFolder,undefined)
   assert.equal(start(goal,'音乐').reuseFolder,undefined)

@@ -1,7 +1,7 @@
-import {backgroundChannel} from './background.mjs'
+import {backgroundChannel,feedbackQueue} from './background.mjs'
 import {cameraChannel} from '../../tools/vision/camera.mjs'
 import {taskHub} from '../../tasks/hub.mjs'
-import {voiceMind} from '../../mind/dialogue.mjs'
+import {conversationalMind} from '../../mind/dialogue.mjs'
 import {mobileDialogue} from '../../tools/mobile/dialogue.mjs'
 import {companionCore} from '../../core/mobile.mjs'
 import {bargeDetector} from './barge.mjs'
@@ -51,10 +51,17 @@ export function relay(phone, cloud, memory, render=speechFrames, decide=conversa
     clearTimeout(call.watch)
     call.watch=setTimeout(()=>{
       if (!call.closed && call.turn===t && !t.first) {
+        const stalled=call.duplex&&!t.finalAt&&!t.started
         record('timeout')
-        interrupt()
-        call.turn=null
-        phone.send('clear')
+        record(stalled?'asrStalled':'replyStalled',Date.now()-t.at)
+        // The ASR draft is never executable. Reset only the upstream link.
+        if(stalled&&cloud.recover)cloud.recover()
+        if(call.turn===t){
+          interrupt()
+          call.turn=null
+          phone.send('clear')
+        }
+        enqueue({literal:stalled?'刚才那句没听完整，能再说一次吗？':'刚才回复超时了，我还在。'})
         schedule()
       }
     },ms)
@@ -63,7 +70,7 @@ export function relay(phone, cloud, memory, render=speechFrames, decide=conversa
 
   const send = (type, data = {}) => cloud.send(JSON.stringify({ type, event_id: randomUUID(), ...data }))
   const fail = () => { if (!call.closed) { record('error'); phone.close(1011, 'model') } }
-  const think=memory.voiceMind ?? (!memory.mobileDecision && decide===conversationIntent && process.env.HER_OFFLINE!=='1'?voiceMind():null)
+  const think=memory.voiceMind ?? (!memory.mobileDecision && decide===conversationIntent && process.env.HER_OFFLINE!=='1'?conversationalMind():null)
   const agent=(think || memory.mobileDecision) && mobileDialogue(memory.mobileDecision,{think,enabled:directWechatEnabled,directory:screen?.index})
   const legacy=agent?null:wechatDraft()
   const wechat={clear(){agent?.clear();legacy?.clear()}}
@@ -75,11 +82,11 @@ export function relay(phone, cloud, memory, render=speechFrames, decide=conversa
     call.planning=null
     if(p.until<=Date.now() || p.epoch!==memory.memoryEpoch?.())return
     try{
-      operations.start(p.plan)
+      Promise.resolve(operations.start(p.plan)).catch(()=>record('error'))
     }catch{record('error')}
   }
   const {plans,jobs}=core
-  const operations=mobileOpration(core,screen,{
+  const operations=core.operations??mobileOpration(core,screen,{
     version:()=>call.screenClient,
     fallback(text){if(call.closed)return false;phone.send(text);return true}
   })
@@ -98,7 +105,7 @@ export function relay(phone, cloud, memory, render=speechFrames, decide=conversa
     if(next===call.epoch)return
     agent?.clear()
     call.epoch=next
-    call.recentQuestions=undefined
+    call.recentQuestions=call.dialogue=undefined
     unheard.length=0
     call.previous=call.lastReply=''
     call.interruptedInput=undefined
@@ -108,46 +115,30 @@ export function relay(phone, cloud, memory, render=speechFrames, decide=conversa
     syncEpoch()
     if(!t?.user || t.privateAction || t.played || t.epoch!==call.epoch || (!agent && !privateOnly(t.user)) ||
        containsSecret(t.user) || t.user.includes(MASK) || unheard.some(row=>row.key===t.key))return
-    call.previous=t.user.slice(-400)
-    unheard.push({key:t.key,user:call.previous,at:t.at})
+    call.previous=(t.spokenUser??t.user).slice(-400)
+    unheard.push({key:t.key,user:t.user.slice(-400),inferredTranscript:t.spokenUser,at:t.at})
     if(unheard.length>6)unheard.shift()
     core.remember(unheard)
   }
   const infer=legacyRouter({syncEpoch,agent,priorScreen,call,decide,jobs,memory,plans,core})
   const barge=bargeDetector()
   const scope='call:'+randomUUID()
-  const notices=[]
+  const {notices,enqueue,schedule}=feedbackQueue({call,phone,cloud,memory,play:(...args)=>literal(...args)})
   const camera=cameraChannel(phone,record,undefined,()=>memory.memoryEpoch?.())
 
   const dispatching=backgroundChannel({
     watch:core.watch,record,version:()=>call.silenceVersion,
     current:t=>call.turn===t&&!call.closed,
     canNotify:t=>!call.closed&&!call.muted&&!call.quiet&&!call.listening&&t.epoch===memory.memoryEpoch?.(),
-    notify:notice=>{notices.push(notice);schedule()}
+    notify:enqueue
   })
   const dispatchInBackground=dispatching.dispatch
   const detach=core.attach(notice=>{
     if(notice.screen)call.lastScreen=undefined
     if(notice.screen && (call.quiet || call.muted))return
-    notices.push(notice)
-    schedule()
+    enqueue(notice)
   })
   const actions=memory.voiceSubmit ? {...memory,voiceWork:jobs.draft} : memory
-  function schedule() {
-    if (phone.connected===false || !call.ready || cloud.refreshing || call.closed || call.quiet || call.muted || call.timer || call.turn || !notices.length) return
-    call.timer=setTimeout(async()=>{
-      call.timer=null
-      if (phone.connected===false || !call.ready || call.turn || cloud.refreshing || call.closed || call.quiet || call.muted || !notices.length) return
-      while(notices.length && 'epoch' in notices[0] && notices[0].epoch!==memory.memoryEpoch?.())notices.shift()
-      if(!notices.length)return
-      const next=notices[0]
-      // A late approval must never attach to an unrelated conversation.
-      const staleApproval=next.approvalTurn!=null && (!call.headset || next.approvalTurn!==call.seq)
-      const t=call.turn={seq:++call.seq,started:true,notice:true,requestAt:next.requestAt}
-      try { await literal(t,staleApproval?{literal:'工作草稿需要确认，请在个人飞书核对。'}:next) }
-      catch { if (call.turn===t) { phone.send('clear'); notices.shift(); call.turn=null; schedule() } }
-    },notices[0].replyTo===call.seq?0:600)
-  }
   // 最终转写后并行生成和分诊。确认是普通聊天前不播放、不记忆、不执行操作。
   const contextFor = user => [memory.voiceTurn?.(user) ?? memory.voiceContext(false,user),jobs.context()]
     .join('\n').replace(/ · 已运行 \d+ (秒|分钟)/g,'')
@@ -221,7 +212,7 @@ export function relay(phone, cloud, memory, render=speechFrames, decide=conversa
   }
   const {literal,output,requestReply,commit,rememberSpeech}=playback({call,compactSpeech,memory,cloud,record,render,send,silence,first,phone,fail,schedule,think,stale,
     notices,agent,unheard,core})
-  const {anticipate,preload,utteranceContext,probePages}=turnContext({plans,call,think,camera,dispatching,memory,hub,core,scope,unheard,jobs,record,agent,priorScreen})
+  const {anticipate,preload,utteranceContext,probePages}=turnContext({directory:screen?.index,plans,call,think,camera,dispatching,memory,hub,core,scope,unheard,jobs,record,agent,priorScreen})
   const legacyTurn=compatibility({agent,memory,scope,jobs,infer,call,record,discard,literal,keepSpeech,silence,releasePlan,core,
     shared,contextFor,output,operations,screen,priorScreen,schedule,phone,unheard,actions,send,
     syncEpoch,stale,turnError,style,requestReply})
@@ -232,7 +223,7 @@ export function relay(phone, cloud, memory, render=speechFrames, decide=conversa
   const respond=conversationRuntime({call,compactSpeech,agent,discard,jobs,schedule,memory,syncEpoch,think,probePages,preload,record,
     priorScreen,hub,scope,core,utteranceContext,dispatchInBackground,literal,delegateTurn,
     silence,releasePlan,unheard,send,deviceTurn})
-  const closePhone=bindPhone({phone,camera,call,record,silence,schedule,memory,notices,core,
+  const closePhone=bindPhone({phone,camera,call,record,silence,schedule,memory,enqueue,core,
     jobs,commit,turnError,fail,agent,anticipate,cloud,barge,interrupt,send,wechat})
   bindCloud({cloud,call,wechat,record,interrupt,jobs,phone,schedule,fail,send,memory,watchdog,preload,respond,
     turnError,agent,infer,compactSpeech,think,preview,output,discard,requestReply})

@@ -3,6 +3,7 @@
 // 自动触发（her tick、brain_prefer / brain_forget 成功后）只更新已有的标记块——标记由 install.sh 里的一次显式同步插入，
 // 用户没装之前不会动 AGENTS.md；内容没变不写；第一次写入前备份。
 import fs from 'node:fs'
+import {codexPreferences} from './codex-profile.mjs'
 import path from 'node:path'
 import { BRAIN, CODEX_HOME } from '../config.mjs'
 import { readBrain } from '../../memory/brain.mjs'
@@ -14,14 +15,19 @@ export const END = '<!-- her:brain:end -->'
 // 改名前（local-assistant / pa）的标记：读到时原地换成新标记再处理，一次性迁移，不会留下两个块
 export const LEGACY = ['<!-- pa:brain:start -->', '<!-- pa:brain:end -->']
 
-export function brainBlock(root = BRAIN) {
+function localPolicy(root){
+  if(!process.env.HOME||path.resolve(root)!==path.resolve(process.env.HOME,'brain'))return
+  try{return JSON.parse(fs.readFileSync(path.join(CODEX_HOME,'her-context.json'),'utf8'))}catch{return}
+}
+
+export function brainBlock(root = BRAIN, policy = localPolicy(root)) {
   const core = readBrain('CORE.md', root).trim()
   const general = readBrain('preferences/general.md', root).trim()
   if (!core && !general) return null
   return [
     START,
     '<!-- her 自动生成（her sync-codex），来源 ~/brain/CORE.md 与 ~/brain/preferences/general.md；改 brain 里的原文，别改这里 -->',
-    core, general, END,
+    core, codexPreferences(general,policy), END,
   ].filter(Boolean).join('\n\n')
 }
 

@@ -195,3 +195,21 @@ test('居中换行的完整名称只能打开选择器预览，不能确认发�
   assert.equal(transferPoint([wrapped,...preview],3,'recipient').op,'wait')
   assert.equal(transferPoint([wrapped,preview[2]],5,'recipient').op,'wait')
 })
+
+test('only the last unattempted smoke message can be explicitly resumed once',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'transfer-resume-'))
+  const file=path.join(dir,'transfer-check.json'),at=Date.now(),sent=[]
+  const run=()=>{
+    fs.writeFileSync(file,JSON.stringify({at,resumeRun:'test',to:'other',body:'wrong'}))
+    transferCheck(dir,{online:true,inflight:()=>false},at,{wechat:x=>sent.push(x)})
+  }
+  for(const attempted of [true,undefined,false]){
+    fs.writeFileSync(file+'.used',JSON.stringify({at,chat:true}))
+    fs.writeFileSync(path.join(dir,'continuity.json'),JSON.stringify({pending:[],history:[{app:'微信',at,endedAt:at,runId:'test',
+      data:{operation:'messages.send',attempted,status:'not_attempted'}}]}))
+    run();run()
+    assert.equal(sent.length,attempted===false?1:0)
+  }
+  assert.equal(sent[0].send.to,'文件传输助手')
+  assert.match(sent[0].send.body,/^Companion 对话测试 /)
+})

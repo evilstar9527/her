@@ -1,7 +1,8 @@
 // Match app identity across localized launchers and spoken names. These are
 // labels only. The device resolves the launch package and checks every window.
+export const contactChannel='微信'
 const names=[
-  ['美团','Meituan','美团外卖'],['微信','WeChat'],['京东','JD'],['小红书','rednote'],
+  ['美团','Meituan','美团外卖'],[contactChannel,'WeChat'],['京东','JD'],['小红书','rednote'],
   ['哔哩哔哩','B站','bilibili'],['番茄小说','番茄免费小说'],['QQ音乐','QQ Music'],['飞书','Lark'],['Folo','Follow'],
 ]
 export function appKey(name=''){
@@ -30,15 +31,15 @@ export function entryBarrier(app,nodes){
   const labels=new Set(nodes.map(n=>n.label))
   if(nodes.some(n=>/滑动滑块验证|拖动滑块完成验证|完成安全验证/.test(n.label)))
     return '页面需要你完成验证，我保留了现场。'
-  if(appKey(app)==='微信' && ((labels.has('登录') && labels.has('注册')) ||
+  if(((labels.has('登录') && labels.has('注册')) ||
       (labels.has('Log In') && labels.has('Sign Up'))) && labels.has('语言'))
-    return '微信还在登录页，暂时无法查看消息。'
+    return app+'还在登录页，暂时无法查看消息。'
   if(nodes.some(n=>/^(试用简单体验版本|进入基础模式|仅浏览|游客访问)$/.test(n.label)))return
   if((labels.has('不同意') && (labels.has('同意') || labels.has('同意并继续'))) ||
       (labels.has('Privacy Policy Agreement') && labels.has('Agree and Continue')) ||
       (labels.has('Important Notice') && (labels.has('Agree') || labels.has('Agree and Continue'))) ||
-      (labels.has('欢迎使用哔哩哔哩') && labels.has('接受') && labels.has('拒绝')) ||
-      (labels.has('Welcome to bilibili') && labels.has('Accept') && labels.has('Decline')))
+      (nodes.some(n=>n.label.startsWith('欢迎使用')) && labels.has('接受') && labels.has('拒绝')) ||
+      (nodes.some(n=>n.label.startsWith('Welcome to ')) && labels.has('Accept') && labels.has('Decline')))
     return '应用首次使用需要你决定是否接受协议。'
 }
 
@@ -49,4 +50,21 @@ export function launchApp(text){
   if(!match)return
   const key=appKey(match[1])
   return names.find(([name])=>name===key)?.[0]
+}
+
+// Binding an existing authorization to a package is separate from navigation.
+// Adding a new app must never grant it another app's write permissions.
+const capabilities=new Map([
+  ['美团',new Set(['cart','checkout','freeOption','publicRead'])],
+  ['哔哩哔哩',new Set(['publicRead'])],
+  ['小红书',new Set(['publicRead'])],
+])
+export function supports(app,permission){
+  return capabilities.get(appKey(app))?.has(permission)===true
+}
+
+// Resolve identity only. Long aliases consume the whole match.
+const aliases=names.flat().sort((a,b)=>b.length-a.length).map(alias=>alias.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'))
+export function namedApps(text){
+  return text.match(new RegExp(aliases.join('|'),'gi')) || []
 }

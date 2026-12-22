@@ -1,3 +1,4 @@
+import {trialPlan,sampleMs} from './trials.mjs'
 import {activitySummary,recordStep} from './activity.mjs'
 import {causes} from './lessons.mjs'
 
@@ -18,7 +19,8 @@ export function checkpoint(id,plan,now){
   for(const k of [...effects,'reviewTransfer','showResult'])
     if(!plan.readOnly && plan.semantic.permission?.[k]===true)permissions[k]=true
   if(plan.semantic.permission?.showResult)permissions.showResult=true
-  return {...(independentRead(plan)?{canReenter:true}:{}),attempt:id,started:now,heartbeat:now,remaining:budget.active,steps:0,issued:[],
+  const experiment=plan.trial && plan.readOnly && trialPlan(plan.arm,plan.run)
+  return {...experiment,...(experiment?{sampleBudgetMs:sampleMs}:{}),...(independentRead(plan)?{canReenter:true}:{}),attempt:id,started:now,heartbeat:now,remaining:experiment?sampleMs:budget.active,steps:0,issued:[],
     ...(plan.readOnly && plan.baseline?{baseline:true}:{}),deadline:now+budget.wall,goal:plan.goal,query:plan.query,routine:plan.semantic.routine,readOnly:!!plan.readOnly,permissions}
 }
 export function remaining(j,now){
@@ -34,7 +36,7 @@ export function continuation(p,now){
   const j=p.job,permission={...j.permissions}
   for(const op of j.issued)permission[op]=false
   // A possibly applied checkout is observation-only. Never tap it again.
-  return {...(j.canReenter?{canReenter:true}:{}),...(j.reenter?{freshEntry:true}:{}),...(j.baseline?{baseline:true}:{}),app:p.app,objective:true,goal:j.goal,query:j.query,readOnly:j.readOnly,
+  return {...(j.trial && j.readOnly?trialPlan(j.arm,j.run):{}),...(j.canReenter?{canReenter:true}:{}),...(j.reenter?{freshEntry:true}:{}),...(j.baseline?{baseline:true}:{}),app:p.app,objective:true,goal:j.goal,query:j.query,readOnly:j.readOnly,
     semantic:{permission,routine:j.routine},remainingMs:remaining(j,now),resume:true,
     observeOnly:j.issued.includes('checkout'),
     context:{resume:true,issued:j.issued,steps:j.steps,progress:activitySummary(j,j.activity),
@@ -52,7 +54,7 @@ export function admit(j,action,now){
 }
 
 // A fresh attempt ID fences delayed HTTP responses and Android outbox receipts.
-export function supervisor({plans,now,screen,send,save,event,refreshPages,pageState,online,transition=()=>{}}){
+export function supervisor({plans,now,screen,send,save,event,refreshPages,pageState,online,resume,connection,transition=()=>{}}){
   let polling=false,probeAt=0
   const owners=new Map()
   function attach(id,p){
@@ -84,6 +86,12 @@ export function supervisor({plans,now,screen,send,save,event,refreshPages,pageSt
       j.replanned=true
     }
     if(report){
+      if(report.instrumented){
+        j.instrumented=true
+        j.images=(j.images||0)+Number(report.image===true)
+        j.actions=(j.actions||0)+Number(!['stop','done','inspect','wait','pause','reenter'].includes(action.op))+(report.native||0)
+        if(report.disruption || report.cycles || report.cause)j.disruptions=(j.disruptions||0)+1
+      }
       // Do not count local transitions against the remote decision budget.
       if(report.native){
         j.native=(j.native||0)+report.native
@@ -132,7 +140,17 @@ export function supervisor({plans,now,screen,send,save,event,refreshPages,pageSt
           continue
         }
         if(!state || state.locked!==false || state.pages.some(x=>x.app===p.app && x.display==='主屏'))continue
-        const plan=continuation(p,now())
+        let plan
+        if(resume){
+          // The socket may have been replaced, locked or cancelled during RPC.
+          const channel=connection(),version=JSON.stringify(j)
+          if(!save())continue
+          try{plan=await resume(id,wire)}catch{j.retryAt=now()+5000;continue}
+          if(!plan||channel!==connection()||!online()||plans.get(id)!==p||p.forgotten||
+             state!==pageState()||!j.paused||version!==JSON.stringify(j)||remaining(j,now())<=0||
+             plan.app!==p.app||plan.goal!==j.goal||!plan.resume)continue
+          plan.remainingMs=Math.min(plan.remainingMs,remaining(j,now()))
+        }else plan=continuation(p,now())
         const command=screen.start(plan)
         owners.delete(wire)
         Object.assign(j,{resumes:(j.resumes||0)+1,attempt:command.id,remaining:plan.remainingMs,started:now(),heartbeat:now(),paused:null})

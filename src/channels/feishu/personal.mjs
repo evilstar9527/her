@@ -138,7 +138,7 @@ export function personalCap(shared) {
     bindWork(d) {
       const enabled = !!config.feishu.userOpenId && d.cfg.ownerOpenId === config.feishu.userOpenId
       if (!enabled) log('工作收件人与工作入口本人不匹配，个人版派单已停用')
-      work = workBridge(d, io.text, enabled,undefined,undefined,memory.toolResults,memory.agent)
+      work = workBridge(d, io.text, enabled,undefined,undefined,memory.toolResults,memory.agent,memory.workers?.review)
       memory.bindTasks(work)
       return work
     },

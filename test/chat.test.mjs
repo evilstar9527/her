@@ -65,7 +65,7 @@ function mkDaemon(o = {}) {
   const r = fakeRunner()
   const handoffs = []
   const d = new ChatDaemon({
-    io, cfg: { ...config.chat, ownerOpenId: OWNER, cwd: dir, effort: null, ...o.cfg }, stateFile: path.join(dir, 'state.json'), runFn: o.runFn || r.runFn, routeFn: o.routeFn, fallbackFn: o.fallbackFn, followupFn: o.followupFn, now: o.now,
+    io, attachRemote:o.attachRemote, cfg: { ...config.chat, ownerOpenId: OWNER, cwd: dir, effort: null, ...o.cfg }, stateFile: path.join(dir, 'state.json'), runFn: o.runFn || r.runFn, routeFn: o.routeFn, fallbackFn: o.fallbackFn, followupFn: o.followupFn, now: o.now,
     contextFn: o.contextFn || (() => ''), handoffFn: o.handoffFn || (async (s) => { handoffs.push(s); return { summary: `- 摘要 ${s.sessionId}` } }), // 默认不读真实 brain、不调模型
     projectsRoot: o.projectsRoot || path.join(dir, 'projects'), mcpConfig: o.mcpConfig ?? false, catchUp: o.catchUp,
   })
@@ -690,7 +690,7 @@ test('/stop：话题里发只停这个话题（及其排队）；顶层发停全
   assert.equal(calls[1].stopped, null)
   const r1 = io.out.find((o) => o.action === 'reply' && o.id === 'om_s1')
   assert.equal(r1.inThread, true)
-  assert.match(r1.md, /已终止[\s\S]*清空排队 1 条[\s\S]*- 排着的/)
+  assert.match(r1.md, /已请求停止[\s\S]*清空排队 1 条[\s\S]*- 排着的/)
   assert.match(final(io, 'om_a').title, /^已终止/)
   assert.equal(final(io, 'om_a2').title, '已取消')
   assert.ok(io.out.some((o) => o.action === 'unreact' && o.id === 'om_a2'))
@@ -1356,4 +1356,78 @@ test('旧 state 迁移的会话轮数未知：交接时按会话记录判断短�
   await d.runHandoff(t.key)
   assert.equal(seen[0].checkShort, true)
   assert.deepEqual([d.thread(t.key).handoffDone, d.thread(t.key).pendingHandoff], [true, false])
+})
+
+test('Gateway 重启只接回原 SSH 任务，不重新执行 prompt',async()=>{
+  const execution={id:crypto.randomUUID(),engine:'claude',device:'box',area:'test',deadline:Date.now()+60000}
+  const a=mkDaemon({routeFn:async()=>'ubuntu',runFn(opts){
+    opts.onRoute({device:'box',transport:'ssh',execution})
+    return {promise:new Promise(()=>{}),stop(){assert.fail('unexpected stop')}}
+  }})
+  await a.d.handleEvent(ev())
+  await flush(12)
+  const seen=[]
+  const b=mkDaemon({dir:a.dir,attachRemote(opts){
+    seen.push(opts)
+    return {promise:Promise.resolve(ok('接回成功'))}
+  }})
+  try{
+    await b.d.start()
+    await flush(20)
+    assert.equal(seen.length,1)
+    assert.deepEqual(seen[0].attach,execution)
+    assert.equal(seen[0].prompt,undefined)
+    assert.equal(b.calls.length,0)
+    assert.match(final(b.io,'om_1').md,/接回成功/)
+    assert.equal(loadState(b.d.stateFile).running.length,0)
+  }finally{await b.d.shutdown('test')}
+})
+
+test('群摘要中断后只接回原片段，不能标记完整成功',async()=>{
+  const execution={id:crypto.randomUUID(),engine:'claude',device:'box',area:'test',deadline:Date.now()+60000,summary:true}
+  const a=mkDaemon({routeFn:async()=>'ubuntu',runFn(opts){
+    opts.onRoute({device:'box',transport:'ssh',execution})
+    return {promise:new Promise(()=>{})}
+  }})
+  await a.d.handleEvent(ev())
+  await flush(12)
+  const state=loadState(a.d.stateFile)
+  state.running[0].job.group={name:'test'}
+  saveState(state,a.d.stateFile)
+  const b=mkDaemon({dir:a.dir,attachRemote(opts){
+    assert.equal(opts.attach.id,execution.id)
+    return {promise:Promise.resolve(ok('原始摘要'))}
+  }})
+  try{
+    await b.d.start()
+    await flush(20)
+    assert.equal(b.calls.length,0)
+    assert.match(final(b.io,'om_1').md,/完整范围待核实/)
+    assert.equal(loadState(b.d.stateFile).running.length,0)
+  }finally{await b.d.shutdown('test')}
+})
+
+test('Gateway 托管 Codex 续接只提交变化内容，保留原始要求和检查点',async()=>{
+  const seen=[],sid=crypto.randomUUID()
+  const {d}=mkDaemon({routeFn:async()=>'codex',attachRemote(){},contextFn:()=>assert.fail('full context'),
+    fallbackFn(opts){
+      seen.push(opts)
+      opts.onRoute({device:'mac',transport:'ssh',execution:{id:crypto.randomUUID(),area:'personal',device:'mac',engine:'codex'}})
+      opts.onUpdate({codexThreadId:sid},{type:'thread.started'})
+      return {promise:Promise.resolve(ok('已核实',{provider:'codex',sawInit:false,sessionId:null,codexThreadId:sid,contextTokens:24000}))}
+    }})
+  await d.handleEvent(ev({message_id:'om_budget',content:'检查状态，禁止重启'}))
+  await d.idle()
+  await d.handleEvent(inThread('om_budget',{message_id:'om_budget_next',content:'说一下结果'}))
+  await d.idle()
+  assert.equal(seen.length,2)
+  assert.equal(seen[0].managed,true)
+  assert.match(seen[0].system,/记忆协议/)
+  assert.equal(seen[1].resume,sid)
+  assert.doesNotMatch(seen[1].system,/记忆协议|通用偏好/)
+  assert.equal(seen[1].prompt,'说一下结果')
+  const thread=loadState(d.stateFile).threads.om_budget
+  assert.equal(thread.checkpoint.goal,'检查状态，禁止重启')
+  assert.equal(thread.checkpoint.turns,2)
+  assert.equal(thread.lastInputTokens,24000)
 })

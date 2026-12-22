@@ -1,3 +1,13 @@
+import {readFileSync} from 'node:fs'
+import {join} from 'node:path'
+
+export function cloudSecret(name){
+  if(!process.env.HER_EDGE_DIR||process.env.HER_OFFLINE==='1')return null
+  const values=JSON.parse(readFileSync(join(process.env.HER_EDGE_DIR,'providers.json'),'utf8'))
+  if(!Object.hasOwn(values,name))return null
+  registerSecret(values[name])
+  return values[name]
+}
 // macOS 钥匙串。service 统一加前缀 local-assistant.（项目改名为 her 之前的历史名字；保持不变，免得搬运已存的密钥），值只在内存里流转，读出来就登记到脱敏表。
 import { spawn } from 'node:child_process'
 import { run, registerSecret, childEnv } from './util.mjs'
@@ -11,6 +21,7 @@ const offline = () => process.env.HER_OFFLINE === '1'
 
 export async function get(service, account) {
   if (offline()) return null
+  if(process.env.HER_EDGE_DIR)return cloudSecret(svc(service)+"/"+account)
   try {
     const { stdout } = await run(SECURITY, ['find-generic-password', '-s', svc(service), '-a', account, '-w'], { timeout: 15000 })
     const v = stdout.replace(/\n$/, '')
@@ -25,6 +36,7 @@ export async function get(service, account) {
 // 不加前缀的完整 service 名（her 改名后新加的条目，如 her.companion-mail）
 export async function getService(service, account) {
   if (offline()) return null
+  if(process.env.HER_EDGE_DIR)return cloudSecret(service+"/"+account)
   try {
     const { stdout } = await run(SECURITY, ['find-generic-password', '-s', service, '-a', account, '-w'], { timeout: 15000 })
     const v = stdout.replace(/\n$/, '')

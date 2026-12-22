@@ -191,7 +191,11 @@ const DEFAULTS = {
     },
     // 手机任务的规划、控件和视觉判断共用百炼工作空间，独立于语音和消息分诊。
     voiceModels: ['deepseek-flash','gpt-6.3-astra'],
-    mobile: { model: 'deepseek-flash', fallback: 'qwen3.5-flash', timeoutMs: 6500 },
+    mobile: {
+      model: 'deepseek-flash', fallback: 'qwen3.5-flash', timeoutMs: 6500,
+      defaultApps: { delivery: '美团', video: '哔哩哔哩' },
+      preferenceDomains: { 美团:'food', 京东:'food', 哔哩哔哩:'music', QQ音乐:'music', 小红书:'reading' },
+    },
     // 语音（src/tools/feishu/voice.mjs）：百炼合成 → ffmpeg 转 opus → 飞书语音消息。实时通话另用豆包。
     // 主动消息（飞书）发完卡片再配一条语音；私聊里 Companion 用 companion_speak 工具选择开口（守护进程合成并发到话题，会话本身拿不到 key）。
     // 运行时开关 /companion voice on|off（存 Companion 状态，不改这里）。按服务端返回的字符数结算
@@ -202,7 +206,7 @@ const DEFAULTS = {
       model: 'qwen3-tts-flash',
       voiceId: 'Cherry',
       speed: 1,
-      ffmpeg: '/opt/homebrew/bin/ffmpeg',
+      ffmpeg: process.platform==='darwin'?'/opt/homebrew/bin/ffmpeg':'ffmpeg',
       maxChars: 300, // 单条最多这么多字，超了截到句末
       dailyBillableBudget: 2000, // 合成计费字符 / 天；超了当天不再合成
       proactive: true, // 主动消息（飞书）配语音

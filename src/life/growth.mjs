@@ -1,3 +1,4 @@
+import {sourcesOf} from '../memory/facts.mjs'
 // 私人想法只引用真实对话。原人格卡只读，日记和模型自己的话不能充当验证。
 import { localDate, localStamp, MASK, containsSecret } from '../infrastructure/util.mjs'
 
@@ -97,7 +98,7 @@ export function growthBook({ db, persist, grams }) {
   }
   function forget(m) {
     book.revision++
-    book.items = book.items.filter(x => !x.history.some(h => h.source === m.source || h.quote.includes(m.quote) || h.idea.includes(m.quote)))
+    book.items = book.items.filter(x => !x.history.some(h => sourcesOf(m).includes(h.source) || h.quote.includes(m.quote) || h.idea.includes(m.quote)))
   }
   return { proposal, command, context, forget, active }
 }

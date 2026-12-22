@@ -28,8 +28,8 @@ export function executions(rows,reviews={}){
     const at=Math.min(...roots.map(x=>x.at))
     const trouble=steps.some(x=>x.replanned||x.attempts>1||x.status==='failed'||x.resumes)
     const assisted=steps.some(x=>x.intervention)
-    const offered=steps.some(x=>x.advice!==undefined)
-    const matched=steps.some(x=>x.advice==='matched')
+    const offered=steps.some(x=>x.advice!==undefined||x.adapterAdvice!==undefined)
+    const matched=steps.some(x=>x.advice==='matched'||x.adapterAdvice==='matched')
     const attempts=steps.reduce((n,x)=>n+(x.attempts??1),0)
     runs.push({id,at,status,feedback,category,trouble,assisted,offered,matched,attempts,steps,
       blocked:steps.reduce((n,x)=>n+(x.blocked||0),0)})

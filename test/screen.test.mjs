@@ -69,7 +69,7 @@ test('a spoken goal can continue after the compact call closes',async()=>{
   s.cancel()
 })
 test('same search label can open and submit in different views, loops stop',async()=>{
-  const actions=[{op:'tap',id:1},{op:'type',id:0,text:'露营'}]
+  const actions=[{op:'tap',id:1},{op:'type',id:0,text:'露营'},{op:'tap',id:1}]
   const s=screens(async()=>actions.shift())
   const {id}=s.start(task)
   const home=[node('推荐'),node('搜索','tap')]
@@ -208,7 +208,7 @@ test('部署路径为符号链接时定时检查仍会运行',()=>{
 })
 
 test('美团按实际控件依次选规格、加购一次、选免费必选项、结算即停止',async()=>{
-  const choices=[{op:'tap',id:0},{op:'cart',id:1}]
+  const choices=[{op:'tap',id:0},{op:'cart',id:1},{op:'dismissSpec',id:0},{op:'tap',id:0},{op:'freeOption',id:1},{op:'checkout',id:0}]
   const s=screens(async()=>choices.shift())
   const p=s.start({app:'美团',goal:'500克不辣加入购物车一份，选择无需保温袋，然后去结算，不下单。'})
   assert.ok(p.cart && p.freeOption && p.checkout)
@@ -255,12 +255,12 @@ test('加购后重复出现按钮不能再加，跳过的决定也不重试',asy
 })
 test('搜索词填写后点击唯一搜索按钮，避免误触旁边的返回键',async()=>{
   let calls=0
-  const s=screens(async()=>{calls++;return {op:'type',text:'米饭',id:0}})
+  const s=screens(async()=>{if(calls++)return {op:'tap',id:1};return {op:'type',text:'米饭',id:0}})
   const p=s.start({app:'美团',goal:'在美团搜索米饭'})
   await s.next({...p,step:0,nodes:[node('搜索框','type')]})
   const out=await s.next({...p,step:1,nodes:[node('已填搜索框','search'),node('搜索','tap'),node('返回','tap')]})
   assert.deepEqual(out,{op:'tap',id:1})
-  assert.equal(calls,1)
+  assert.equal(calls,2)
   s.cancel()
 })
 
@@ -319,7 +319,7 @@ test('接管会取消当前任务，模型不能选择主屏',async()=>{
 
 test('一句话授权选餐、加购、结算和接管，仅在本轮明确授权',async()=>{
   const goal='在美团搜咖喱鸡米饭，帮我选一份不辣的单人餐加入购物车，选无需保温袋，去结算后切到主屏让我接管，不要下单。'
-  const s=screens(async()=>({op:'cart',id:0}))
+  const s=screens(async(_,input)=>({op:input.allowed[0][0],id:0}))
   for(const g of [goal,goal.replace('主屏','主面').replace('下单。','下单哦。'),goal.replace(/[，。]/g,''),'美团帮我选餐加购物车去结算让我接管别付款']){
     const p=s.start({app:'美团',goal:g})
     assert.ok(p.cart && p.checkout && p.reviewTransfer)
@@ -341,7 +341,7 @@ test('结算接管不能跳过加购、接受模型自报完成或误用付款�
 })
 
 test('美团综合搜索只列出标签栏时，先进入外卖，再看图选店，不循环搜索',async()=>{
-  const s=screens(assert.fail)
+  const s=screens(async(_,input)=>input.history.length?{op:'inspect'}:{op:'tap',id:2})
   const p={...s.start({app:'美团',goal:'美团搜咖喱鸡，选一份加购去结算让我接管'}),visual:true}
   const nodes=[node('综合排序','tap'),node('问小团','tap'),node('外卖','tap'),node('团购','tap'),node('搜索入口','tap')]
   assert.deepEqual(await s.next({...p,step:0,nodes}),{op:'tap',id:2})
@@ -599,13 +599,14 @@ test('only visible tappable habits guide planning, with no extra permissions',as
   assert.equal(received.allowed.some(row=>row[0]==='checkout'),false)
 })
 
-test('only explicit nearby diagnostics request a fresh Meituan entry',async()=>{
+test('fresh diagnostic requests use one flag for any app',async()=>{
   const {prepareScreen}=await import('../src/tools/mobile/screen.mjs')
-  const plan={app:'美团',goal:'看看美团附近有哪些外卖',readOnly:true,diagnostic:true,freshNearby:true}
-  const prepare=change=>prepareScreen({...plan,...change},'test',()=>({kind:'near'})).command
-  assert.equal(prepare().freshNearby,true)
-  for(const change of [{readOnly:false},{diagnostic:false},{freshNearby:false},{mealSearch:true},{app:'小红书'}])
-    assert.equal(prepare(change).freshNearby,undefined)
+  for(const app of ['示例','美团','小红书']){
+    const plan={app,goal:'浏览',readOnly:true,diagnostic:true,freshEntry:true}
+    assert.equal(prepareScreen(plan).command.freshEntry,true)
+    for(const change of [{readOnly:false},{diagnostic:false},{freshEntry:false}])
+      assert.equal(prepareScreen({...plan,...change}).command.freshEntry,undefined)
+  }
 })
 
 test('微信收件人和正文可分开说，追问不算确认，纠正后必须重新听完',()=>{
@@ -648,7 +649,8 @@ test('没有指定餐品的语音请求用美团只读浏览，页面重排可�
     assert.equal((await s.next({...page,step:1,skipped:true,nodes:[node('距离最近'),node('鸡肉饭套餐售罄')]})).op,'done')
     s.cancel()
   }
-  for(const text of ['不要帮我点外卖','帮我点一份汉堡','美团选一份加购去结算','去京东点个外卖','帮我点外卖然后切主屏','假如我想点外卖'])assert.equal(mealOverview(text),undefined)
+  assert.equal(mealOverview('去京东点个外卖').app,'京东')
+  for(const text of ['不要帮我点外卖','帮我点一份汉堡','美团选一份加购去结算','帮我点外卖然后切主屏','假如我想点外卖'])assert.equal(mealOverview(text),undefined)
 })
 
 test('真实语音入口分轮补齐微信，确认后只派发一次，同时美团进入只读选餐',async()=>{
@@ -815,4 +817,25 @@ test('结果保留超过控件长度的候选信息，仍受回执长度和脱�
     assert.ok(result.summary.length<=100)
     s.cancel()
   }
+})
+
+test('独立屏只选择本机 ADB，跨端口优先用已登记的 USB 真机',async()=>{
+  const {serverPorts,transport}=await import('../apps/android/health.mjs')
+  const listing='p1\ncadb\nf12\nn127.0.0.1:5037\np2\ncadb\nn127.0.0.1:5041\nn*:7000\np3\ncother\nn127.0.0.1:8000'
+  const ports=serverPorts(listing)
+  assert.deepEqual(ports,[5037,5041])
+  const list=p=>p===5037?['emulator-5554','phone:12345']:['wrong','usb']
+  const paired=s=>s==='usb'||s==='phone:12345'
+  assert.deepEqual(transport(ports,list,paired),{port:5041,serial:'usb'})
+  assert.deepEqual(transport(ports.slice(0,1),list,paired),{port:5037,serial:'phone:12345'})
+  assert.equal(transport(ports,list,()=>false),undefined)
+  assert.equal(transport(ports,p=>{if(p===5037)throw Error();return ['usb']},paired).port,5041)
+})
+test('独立屏启动失败退避，忙碌、无操作授权或屏幕已就绪不重建',()=>{
+  const now=1000000,failed={displayAttempt:now,displayFailures:1}
+  assert.equal(decide(19,0,failed,now+31000),'display-cooldown')
+  assert.equal(decide(19,0,failed,now+61000),'display')
+  assert.equal(decide(27,0,{},now),'busy')
+  assert.equal(decide(17,0,{},now),'needs-attention')
+  assert.equal(decide(23,0,failed,now),'healthy')
 })

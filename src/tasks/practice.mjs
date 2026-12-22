@@ -1,5 +1,6 @@
 // Fixed vocabulary only. Never copy goals, screenshots, recipient names or
 // provider messages into a review or a subsequent planner request.
+import {acceptedState} from './lifecycle.mjs'
 import {checkStatus} from '../tools/mobile/receipt.mjs'
 import {operationLabel,reasonLabel} from '../tools/mobile/activity.mjs'
 const day=86400000
@@ -27,8 +28,9 @@ export function measurement(row){
   const x=row.learning
   const reason=obstacle(row)
   if(!Number.isSafeInteger(x?.steps))return reason?{reason}:undefined
-  return {steps:x.steps+(x.native||0),hits:Math.min(x.navigation||0,x.reused||0)+Math.min(x.native||0,x.localMatches??x.deviceHits??0),
-    eligible:(x.navigation||0)+(x.native||0),resumes:x.resumes||0,reason}
+  const remote=x.navigation??x.reused??0,local=x.native??x.deviceHits??0
+  return {steps:x.steps+(x.native||0),hits:Math.min(remote,x.reused||0)+Math.min(local,x.localMatches??x.deviceHits??0),
+    eligible:remote+local,resumes:x.resumes||0,reason}
 }
 function summarize(tasks){
   const measured=tasks.filter(x=>x.measured)
@@ -39,29 +41,43 @@ function summarize(tasks){
     hits:sum('hits'),eligible:sum('eligible'),reused:reused.length,
     reusedOK:reused.filter(x=>x.ok).length,failures:breakdown(tasks.map(x=>x.reason))}
 }
-export function practice(rows,now=Date.now()){
-  // A readback or a resumed attempt shares its parent's identity. Keep its
-  // cost, but count only the latest verdict. History is newest first.
+// Inputs can be chronological (checkpoint) or newest first (App).
+export function mobileVerdicts(rows,now=Date.now()){
+  const groups=new Map()
+  for(const row of rows){
+    if(!row.app||row.trial||row.at>now||row.endedAt>now)continue
+    const id=row.id??row.runId??row
+    if(!groups.has(id))groups.set(id,[])
+    groups.get(id).push(row)
+  }
   const tasks=[]
-  for(const runs of Object.values(Object.groupBy(rows,x=>x.id??x.runId))){
-    const last=runs[0],at=last.endedAt??last.at
-    if(last.trial)continue
-    if(!(at>now-30*day&&at<=now)||!['verified','receipt','unverified','partial','failed','interrupted','not-dispatched'].includes(last.state))continue
+  for(const runs of groups.values()){
+    const last=runs.reduce((a,b)=>b.at>a.at?b:a)
+    const at=last.endedAt??last.at
+    const state=acceptedState(last.state,last.outcome)
+    if(at<=now-30*day||!['verified','receipt','unverified','partial','failed','interrupted','not-dispatched'].includes(state))continue
     const samples=runs.map(measurement).filter(x=>x?.steps!=null)
     const sum=k=>samples.reduce((n,x)=>n+x[k],0)
-    tasks.push({app:last.app,ok:last.state==='verified',measured:samples.length===runs.length,
+    tasks.push({app:last.app,ok:state==='verified',state,last,runs,measured:samples.length===runs.length,
       steps:sum('steps'),hits:sum('hits'),eligible:sum('eligible'),reason:obstacle(last)})
   }
-  return {...summarize(tasks),apps:Object.entries(Object.groupBy(tasks,x=>x.app))
-    .map(([app,group])=>({app,...summarize(group)})).sort((a,b)=>b.total-a.total)}
+  return tasks
+}
+function byApp(tasks){
+  return Object.entries(Object.groupBy(tasks,x=>x.app))
+    .map(([app,group])=>({app,...summarize(group)})).sort((a,b)=>b.total-a.total)
+}
+export function practice(rows,now=Date.now()){
+  const tasks=mobileVerdicts(rows,now)
+  return {...summarize(tasks),apps:byApp(tasks)}
 }
 export function review(rows,now){
-  const {apps}=practice(rows,now)
-  return {version:2,at:now,apps:apps.map(({app,total,verified,reused,reusedOK,failures})=>{
+  const tasks=mobileVerdicts(rows,now)
+  const apps=byApp(tasks)
+  return {version:3,at:now,apps:apps.map(({app,total,verified,reused,reusedOK,failures})=>{
     const issue=failures.find(f=>f.name!=='原因未定位' && f.name!=='缺少验收证据')
-    const recent=rows.filter(x=>x.app===app && x.endedAt>now-30*day && x.endedAt<=now && x.activity?.length)
-    const stalls=breakdown(recent.filter(x=>['failed','receipt','unverified'].includes(x.state))
-      .map(x=>operationLabel(x.activity.findLast(s=>!['wait','stop'].includes(s.op))?.op)))
+    const stalls=breakdown(tasks.filter(x=>x.app===app&&!x.ok&&x.last.activity?.length)
+      .map(x=>operationLabel(x.last.activity.findLast(s=>!['wait','stop'].includes(s.op))?.op)))
     const notes=[]
     if(issue)notes.push('优先检查「'+issue.name+'」相关风险（'+issue.count+'/'+total+'）')
     if(stalls.length)notes.push('未核实任务常停在「'+stalls[0].name+'」附近（'+stalls[0].count+' 次），检查上一步是否生效，未推进时换入口')

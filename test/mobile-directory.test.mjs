@@ -123,3 +123,9 @@ test('绕回后降权失败路径，下次从已确认的其他入口开始',()=
   p.finish(false)
   assert.deepEqual(open().observe(view,'list').candidates.map(x=>x.id),[1])
 })
+
+test('收藏识别不依赖应用和固定音乐分类，单独出现数字不能创建收藏',()=>{
+  const listing=['收藏夹','旅行','18篇笔记','研究','2 items'].map(label=>({label}))
+  assert.deepEqual(collections(listing).map(r=>r.name),['旅行','研究'])
+  assert.deepEqual(collections(listing.slice(1)),[])
+})

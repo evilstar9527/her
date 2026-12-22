@@ -17,6 +17,7 @@ const USAGE = `用法：
   her run <${Object.keys(JOBS).join('|')}> [--dry-run] [--date YYYY-MM-DD]
   her status
   her tasks [ID] [--scope alpha|studio|personal] [--sessions] [--tools] [--runtime] [--stats]     --stats 任务可靠性，--runtime 执行步骤，--tools 查看工具调用记录，按任务或执行 ID 查看记录，工作范围可多选，--sessions 包含外部会话
+  her eval                                                查看对话理解准确率和延迟对比
   her deploy [--wait <分钟>] | her deploy status            ~/her 的 HEAD 跑离线测试 → 部署到 ~/.her/app（线上 launchd / hooks / MCP 都跑它）；chat 空闲才重启
   her secret set <name> [account]     从 stdin 读值（终端里不回显）
   her secret get <name> [account]     只显示是否存在和长度
@@ -167,7 +168,7 @@ async function status() {
   if (!config.mail?.enabled) console.log('邮箱：未启用（config.mail.enabled=false）')
   else if (!f.mail.length) console.log('邮箱：没有配置账号')
   for (const r of f.mail || []) console.log(`邮箱 ${r.id}（${r.address}）：${r.ok ? '正常' : '异常'} —— ${r.detail}`)
-  const { fallbackStatusLine } = await import('./infrastructure/models/fallback.mjs')
+  const { fallbackStatusLine } = await import('./infrastructure/models/gateway.mjs')
   const login = f.fallback.login || null
   const fbNote = !f.fallback.enabled ? '；GPT 兜底未启用' : login?.ok ? '；失败时由 GPT（codex）兜底' : `；⚠️ GPT 兜底不可用（${login?.text || '?'}）`
   console.log(f.claude.ok ? `claude：${f.claude.bin}（小模型 ${config.llm.small}，大模型 ${config.llm.big}）认证 正常（${(f.claude.ms / 1000).toFixed(1)}s）${fbNote}` : `claude：异常 —— ${f.claude.error}${fbNote}`)
@@ -265,6 +266,11 @@ export function spawnTickWorker({ spawnFn = spawn, bin = HER_BIN } = {}) {
 export async function main(argv) {
   // 这些命令自己解析参数（有 --name / --for 之类的选项）
   const [first, ...more] = argv
+  if(first==='eval'){
+    const {report}=await import('./core/evaluation.mjs')
+    console.log(report())
+    return 0
+  }
   if (first === 'brain' && !more.includes('--help') && !more.includes('-h')) {
     if (more[0] !== 'init' || more.length !== 2) throw Error('用法：her brain init "<伙伴名字>"')
     const { initBrain } = await import('./memory/init.mjs')

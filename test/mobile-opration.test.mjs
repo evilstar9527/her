@@ -131,14 +131,16 @@ test('phone first, one Mac fallback only after unavailable receipt, never after 
   assert.match(core.context(),/钢琴曲/)
 })
 
-test('unique search entry, input and submit use zero model calls',async()=>{
-  const screen=screens(()=>assert.fail('unexpected model'))
+test('model selects entry, unambiguous field input and submission stay local',async()=>{
+  let calls=0
+  const screen=screens(()=>{calls++;return {op:'tap',id:0}})
   const {id}=screen.start({...req,query:req.topic,readOnly:true})
   for(const [step,[label,op]] of [['搜索入口','tap'],['搜索框','type'],['已填搜索框','search']].entries()){
     const r=await screen.next({id,step,nodes:[{label,ops:[op]}]})
     assert.equal(r.op,op)
     if(op==='type')assert.equal(r.text,'钢琴')
   }
+  assert.equal(calls,1)
   screen.cancel()
 })
 
@@ -158,7 +160,7 @@ test('incomplete search results wait, shifted evidence is re-read without replay
 })
 
 test('a four-control search skeleton with the query itself is not a result',async()=>{
-  const screen=screens(()=>assert.fail())
+  const screen=screens((_,data)=>{assert.equal(data.history.at(-1).op,'type');return {op:'tap',id:1}})
   const {id}=screen.start({...req,query:req.topic,readOnly:true})
   const n=(label,...ops)=>({label,ops})
   await screen.next({id,step:0,nodes:[n('搜索框','type')]})
@@ -168,22 +170,22 @@ test('a four-control search skeleton with the query itself is not a result',asyn
   screen.cancel()
 })
 
-test('Bili direct search waits for results and cannot click a product card',async()=>{
+test('legacy direct search has no implicit launch route, waits for results and cannot click a product card',async()=>{
   const screen=screens(async(_,input)=>{
     assert.deepEqual(input.allowed,[])
     return {op:'tap',id:0}
   })
   const {id,searchTerm}=screen.start({...req,query:req.topic,readOnly:true})
-  assert.equal(searchTerm,'钢琴')
+  assert.equal(searchTerm,undefined)
   const step=(i,label)=>screen.next({id,step:i,directSearch:true,nodes:[{label,ops:['tap','gesture']}]})
   assert.equal((await step(0,'钢琴')).op,'wait')
   assert.equal((await step(1,'钢琴商品广告')).op,'stop')
   screen.cancel()
 })
 
-test('read-only card labels are evidence only, navigation remains available',async()=>{
+test('read-only cards can be navigation candidates or evidence without being opened',async()=>{
   const screen=screens(async(_,input)=>{
-    assert.deepEqual(input.allowed,[['tap',1,'外卖']])
+    assert.deepEqual(input.allowed,[['tap',0,'套餐商品'],['tap',1,'外卖']])
     return {op:'done',id:0,summary:'看到了套餐'}
   })
   const {id}=screen.start({app:'美团',goal:'看看附近餐厅',readOnly:true})
@@ -192,8 +194,8 @@ test('read-only card labels are evidence only, navigation remains available',asy
   screen.cancel()
 })
 
-test('nearby delivery feed skips global search and keeps the delivery entry',async()=>{
-  const screen=screens(()=>assert.fail('unexpected model'))
+test('model can prefer a channel over the global search entry',async()=>{
+  const screen=screens((_,data)=>{assert.deepEqual(data.allowed, [['tap',0,'搜索入口'],['tap',1,'外卖']]);return {op:'tap',id:1}})
   const cmd=screen.start({...readRequest('看看美团附近有哪些外卖'),readOnly:true})
   assert.equal(cmd.browse,true)
   const r=await screen.next({id:cmd.id,step:0,nodes:['搜索入口','外卖'].map(label=>({label,ops:['tap']}))})
@@ -204,6 +206,7 @@ test('nearby delivery feed skips global search and keeps the delivery entry',asy
 test('nearby dining uses unique navigation, sorts once and reads repeat orders',async()=>{
   const screen=screens(async(_,input)=>{
     assert.equal(input.preference,'近到远')
+    if(input.history.length<3)return {op:'tap',id:input.history.length===2?1:0}
     return {op:'done',id:1,summary:'发现复购餐品'}
   },Date.now,undefined,()=>({kind:'near',hint:'近到远'}))
   const {id}=screen.start({app:'美团',goal:'看附近外卖',readOnly:true})
@@ -216,9 +219,9 @@ test('nearby dining uses unique navigation, sorts once and reads repeat orders',
 })
 
 test('music navigation selects folders without modifying favorites',async()=>{
-  const screen=screens(()=>assert.fail('unexpected model'),Date.now,undefined,()=>({kind:'music'}))
+  const screen=screens((_,input)=>{assert.deepEqual(input.allowed.map(x=>x[1]),[1]);return {op:'tap',id:1}},Date.now,undefined,()=>({kind:'music'}))
   const {id}=screen.start({app:'B站',goal:'听音乐'})
-  for(const [step,label] of ['个人列表入口','音乐列表入口'].entries()){
+  for(const [step,label] of ['收藏夹','音乐收藏夹'].entries()){
     const action=await screen.next({id,step,nodes:['收藏',label].map(label=>({label,ops:['tap']}))})
     assert.deepEqual(action,{op:'tap',id:1})
   }
@@ -228,7 +231,7 @@ test('music navigation selects folders without modifying favorites',async()=>{
 test('home news reads evidence without opening search or story cards',async()=>{
   const screen=screens(async(_,input)=>{
     assert.equal(input.preference,'首页新闻')
-    assert.deepEqual(input.allowed,[])
+    assert.deepEqual(input.allowed,[['tap',0,'搜索入口'],['tap',1,'今日新闻']])
     return {op:'done',id:1,summary:'今日新闻'}
   },Date.now,undefined,()=>({kind:'feed',hint:'首页新闻'}))
   const {id}=screen.start({app:'小红书',goal:'小红书看看新闻',readOnly:true})
@@ -245,7 +248,8 @@ test('meal search extracts dish only, starts with delivery and compares visible 
   assert.equal(r.topic,'汉堡')
   assert.equal(r.app,'美团')
   const screen=screens(async(_,input)=>{
-    assert.match(input.preference,/价格.*评分.*距离/)
+    assert.equal(input.goal,r.goal)
+    if(input.history.length<2)return {op:'tap',id:input.history.length===0?1:0}
     return {op:'done',id:0,summary:'牛肉汉堡 18元'}
   })
   const {id,browse}=screen.start({...r,query:r.topic,readOnly:true})
@@ -264,6 +268,7 @@ test('creator update selects only after account evidence and hands off after dev
   assert.equal(req.creator,creator)
   assert.equal(req.show,true)
   const screen=screens(async(_,input)=>{
+    if(input.history.length<2)return {op:'tap',id:0}
     assert.ok(input.allowed.some(([op])=>op==='video'))
     return {op:'video',id:2}
   })
@@ -302,14 +307,14 @@ test('no creator handoff on unplayed, another creator, stale receipt or missing 
   }
 })
 
-test('phone benchmark isolates cold runs and only permits Bili music navigation',async()=>{
+test('phone benchmark isolates cold runs without app-specific flags',async()=>{
   let learned=0
-  const screen=screens(()=>assert.fail(),Date.now,()=>{learned++},()=>({kind:'music'}))
+  const screen=screens(()=>({op:'tap',id:0}),Date.now,()=>{learned++},()=>({kind:'music'}))
   const plan={app:'B站',goal:'看看B站音乐收藏夹里的曲目',readOnly:true,diagnostic:true}
   const cold=screen.start({...plan,baseline:true})
   assert.equal(learned,0)
-  assert.equal(cold.musicFolders,true)
-  for(const [step,label] of ['个人列表入口','音乐列表入口'].entries()){
+  assert.equal(cold.musicFolders,undefined)
+  for(const [step,label] of ['收藏夹','音乐收藏夹'].entries()){
     assert.deepEqual(await screen.next({id:cold.id,step,nodes:[{label,ops:['tap']}]}),{op:'tap',id:0})
   }
   assert.equal(screen.start({...plan,app:'小红书'}).musicFolders,undefined)
@@ -333,9 +338,45 @@ test('Android POST reaches the active worker via the shared step handler',async(
 test('music folder list alone is not evidence of a track',async()=>{
   const screen=screens(async()=>({op:'done',id:0,summary:'找到'}))
   const plan={app:'B站',goal:'看看音乐收藏夹',readOnly:true}
-  for(const [labels,expected] of [[['收藏夹','音乐列表入口'],'stop'],[['钢琴曲','音乐'],'done']]){
+  for(const [labels,firstIsTab,expected] of [[['收藏夹','音乐'],true,'stop'],[['钢琴曲','音乐'],false,'done']]){
     const {id}=screen.start(plan)
-    assert.equal((await screen.next({id,step:0,nodes:labels.map(label=>({label,ops:[]}))})).op,expected)
+    assert.equal((await screen.next({id,step:0,nodes:labels.map((label,i)=>({label,ops:[],navigation:i===1 || firstIsTab}))})).op,expected)
   }
   screen.cancel()
+})
+
+test('相同画面换应用或更换目标都遵守本轮决策，旧应用标记无法触发固定路线',async t=>{
+  const choices=[2,0,1]
+  for(const app of ['新应用','美团','哔哩哔哩','小红书']){
+    const calls=[]
+    const screen=screens(async(_,input)=>{
+      calls.push(input.goal)
+      assert.deepEqual(input.allowed.map(x=>x[1]),[0,1,2])
+      return {op:'tap',id:choices[calls.length-1]}
+    })
+    t.after(()=>screen.cancel())
+    const goals=['看看最新的投稿','查看个人资料','找找附近商家']
+    for(const [i,goal] of goals.entries()){
+      const command=screen.start({app,goal,readOnly:true,objective:true,semantic:{permission:{},routine:'music'},
+        musicFolders:true,nearby:true,reuseFolder:true,freshMusic:true})
+      for(const field of ['musicFolders','nearby','reuseFolder','freshMusic','searchTerm'])assert.ok(!(field in command))
+      const nodes=['我的','外卖','新栏目'].map(label=>({label,ops:['tap'],navigation:true}))
+      const action=await screen.next({id:command.id,step:0,nodes})
+      assert.deepEqual(action,{op:'tap',id:choices[i]})
+    }
+    assert.deepEqual(calls,goals)
+  }
+})
+
+test('未接入网页适配器的应用保留完整只读目标和上下文，不回退到公开查询',async t=>{
+  const {core,op,commands}=setup(t,()=>assert.fail('unexpected web request'))
+  const req={app:'剪辑台',goal:'看看最近的片段',context:'只看最近一天',semantic:{permission:{}}}
+  await op.lookup(req)
+  const cmd=JSON.parse(commands.at(-1).slice(7))
+  assert.equal(cmd.browse,true)
+  assert.equal(cmd.adaptive,true)
+  assert.equal(core.plans.get(cmd.id).context,req.context)
+  core.event('screen-result:'+cmd.id+':请解锁后再试。')
+  await core.inflight()
+  assert.equal(commands.length,1)
 })

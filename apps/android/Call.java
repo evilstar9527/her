@@ -14,7 +14,7 @@ import okio.ByteString;
 public class Call extends Service {
     static volatile Call live;
     static volatile String status = "准备好了";
-    static final OkHttpClient client = new OkHttpClient.Builder()
+    static final OkHttpClient client = new OkHttpClient.Builder().followRedirects(false)
         .connectTimeout(7,TimeUnit.SECONDS).pingInterval(5,TimeUnit.SECONDS).build();
     final Handler main = new Handler(Looper.getMainLooper());
     final ArrayDeque<ByteBuffer> queue = new ArrayDeque<>();
@@ -231,7 +231,7 @@ public class Call extends Service {
     void openSocket(){
         if(ended)return;
         if(expired()){finish("通话已超时");return;}
-        socket = client.newWebSocket(new Request.Builder().url(Endpoint.URL).header("X-Companion-Client","android")
+        socket = client.newWebSocket(new Request.Builder().url(Endpoint.URL).header("X-Companion-Client","android").header("X-Companion-History",History.clientKey(this))
             .header("X-Companion-Call",callId).header("X-Companion-Resume",joined?"1":"0").build(),new WebSocketListener(){
             public void onFailure(WebSocket w,Throwable e,Response r){ main.post(()->retry(w)); }
             public void onClosing(WebSocket w,int code,String reason){ main.post(()->{

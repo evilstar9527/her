@@ -231,3 +231,15 @@ test('独立只读浏览也能自主换入口，不能重开依赖现场或已�
   assert.equal(prepareScreen(next).command.freshEntry,true)
   assert.equal(independentRead(next),false)
 })
+
+test('unverified device receipts retain only known diagnostics',()=>{
+  for(const message of ['独立屏未连接。','独立屏未连接。私人内容']){
+    const s=scenario()
+    try{
+      s.core.event('screen-result:'+s.id+':'+message)
+      const row=s.core.taskHistory().find(r=>r.runId===s.id)
+      assert.equal(row.outcome,'unverified')
+      assert.equal(row.deviceStatus,message==='独立屏未连接。'?message:undefined)
+    }finally{s.core.close()}
+  }
+})

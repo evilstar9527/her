@@ -18,6 +18,10 @@ export function observe(cur,e) {
     if (!p.pending.has(id)) return
     const label=p.pending.get(id)
     p.pending.delete(id)
+    const evidence=p.outcomes??={}
+    const group=evidence[label]??={ok:0,failed:0}
+    group[error?'failed':'ok']++
+    group.last=error?'failed':'ok'
     const trail=cur.taskTrail??=[]
     const last=trail.at(-1)
     if(last && last.label===label && last.failed===!!error)last.count++
@@ -37,7 +41,8 @@ export function observe(cur,e) {
   if (e.type==='item.started') p.pending.set(i.id,category(i.tool||i.type,i.command))
   if (e.type==='item.completed') {
     if (!p.pending.has(i.id)) p.pending.set(i.id,category(i.tool||i.type,i.command))
-    const failed=i.error || i.status==='failed' || i.result?.isError || Number(i.exit_code)>0
+    const failed=i.error || ['failed','cancelled','interrupted'].includes(i.status) || i.result?.isError ||
+      Number.isInteger(i.exit_code)&&i.exit_code!==0
     if (failed || i.status==='completed' || i.exit_code===0) finish(i.id,failed)
     else p.pending.delete(i.id)
   }

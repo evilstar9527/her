@@ -1,12 +1,14 @@
-export function creatorRequest(goal){
-  const s=goal.replace(/[，,。！!？?\s]/g,'').replace(/^(?:companion|助手)/i,'')
-  const m=/^(?:请|麻烦)?(?:帮我|给我)?(?:去|在|用)?(?:B站|哔哩哔哩|bilibili)?(?:看看|看一下|看下|查一下|查查)(?:B站|哔哩哔哩|bilibili)?(?:UP主)?([\p{L}\d_-]{2,24}?)(?:有没有更新(?:了)?(?:视频)?|有没有新视频|更新视频了吗|有新视频吗)(.*)$/iu.exec(s)
-  if(!m || /不要|不用|别|取消|停止|发给|如果|比如|提醒|然后|顺便|美团|小红书|微信|抖音|快手|微博|视频号|YouTube/.test(m[1]))return
-  if(!/B站|哔哩哔哩|bilibili|UP主|有没有更新视频|有没有新视频/i.test(s))return
+import {defaultApps} from './routines.mjs'
+
+export function creatorRequest(goal,request,app){
+  const s=request.replace(/[，,。！!？?\s]/g,'').replace(/^(?:companion|助手)/i,'')
+  const m=/^(?:请|麻烦)?(?:帮我|给我)?(?:去|在|用)?(?:看看|看一下|看下|查一下|查查)(?:UP主)?([\p{L}\d_-]{2,24}?)(?:有没有更新(?:了)?(?:视频)?|有没有新视频|更新视频了吗|有新视频吗)(.*)$/iu.exec(s)
+  if(!m || /不要|不用|别|取消|停止|发给|如果|比如|提醒|然后|顺便/.test(m[1]))return
+  if(!app && !/UP主|有没有更新视频|有没有新视频/i.test(s))return
   const tail=m[2]
   const show=/^(?:如果)?(?:有(?:最新视频|新视频|更新|新的|新投稿)?(?:的话)?|更新了(?:的话)?)?(?:就)?(?:帮我|给我)?(?:跳转到最新视频(?:并且|然后|并)?)?(?:在主屏(?:幕)?(?:上)?打开(?:最新视频|它)?|打开最新视频并切到主屏(?:幕)?)$/.test(tail)
   if(tail && !show)return
-  return {goal,app:'哔哩哔哩',creator:m[1],show}
+  return {goal,app:app||defaultApps.video,creator:m[1],show}
 }
 
 const update=/^(?:有新投稿|有新视频|有更新|新投稿|视频更新|更新了视频|\d+条视频更新)$/
@@ -44,11 +46,4 @@ export function creatorStep(task,view,history){
   }
   task.badge=badge
   task.fresh=fresh
-  const first=label=>view.find(n=>n.label===label && n.ops.includes('tap'))
-  const entry=first('动态')
-  if(entry && !history.length && !marked && !unique)return {op:'tap',id:entry.id}
-  const account=view.filter(n=>n.ops.includes('tap') && (n.label===author || (marked && n.label.startsWith(author))))
-  if(account.length===1 && !profile)return {op:'tap',id:account[0].id}
-  if(profile && fresh && !latest && first('投稿') && !history.some(h=>h.label==='投稿'))
-    return {op:'tap',id:first('投稿').id}
 }

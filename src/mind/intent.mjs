@@ -34,11 +34,11 @@ const recall={
     now:'当前对话、即时请求、纠正上一句或新的话题。默认只用刚才几轮。'},
 }
 const task={
-  type:'choice',instructions:'已知最近有后台任务。判断最新一句是不是在接着指挥这件事。允许省略任务名，用刚才那个、那边等代词。要求助手停止后台操作选 stop，调整做法选 redirect。让 Companion 停止说话、控制手机、停止具体服务、否定、假设、引用、请教方法、新任务、其他闲聊选 none。',
+  type:'choice',instructions:'已知最近有后台任务。判断最新一句是不是在接着指挥这件事。允许省略任务名，用刚才那个、那边等代词。要求助手停止后台操作选 stop，普通补充或修改细节用 add，明确打断并换方向选 redirect。让 Companion 停止说话、控制手机、停止具体服务、否定、假设、引用、请教方法、新任务、其他闲聊选 none。',
   criteria:{
     progress:'询问后台任务的进度、运行位置或结果状态。',
     stop:'要求暂停、取消原任务，暂时不用继续做。',
-    redirect:'让之前的调查、工作改用别的方法，换个方向、限制原操作或先做另一件事。',
+    redirect:'明确要求中断本轮并改变方向，或立即撤回原操作权限。',
     add:'明确给当前后台工作增加要求。',
     resume:'恢复之前停下的工作、接着上次任务继续调查。',
     none:'其他情况或不明确。'
@@ -62,7 +62,7 @@ export async function conversationIntent(context,key,detailed=false){
   if (choice==='delegate' && !(answers.floor.probabilities?.delegate>=0.90) && !/(?:帮我|请你|麻烦你|替我)(?:去|再|先)?(?:查|检查|分析|整理|改|修|部署|跑|测试|调查|核对)/.test(state['用户 最新发言'])) return detailed?{choice:'reply'}:'reply'
   const op=answers?.task
   const aimed=answers?.target?.choice==='agent' && answers.target.probabilities?.agent>=0.8
-  const hint=aimed && op && op.choice!=='none' && op.probabilities?.[op.choice]>=0.9 ? op.choice : null
+  const hint=aimed && op && op.choice!=='none' && op.probabilities?.[op.choice]>=(['stop','redirect'].includes(op.choice)?0.97:0.9) ? op.choice : null
   const ref=answers?.follow
   const phoneFollow=context.手机操作 && answers?.mobile?.choice==='discuss' && answers.mobile.probabilities?.discuss>=0.8
   return detailed?{choice,...(phoneFollow?{mobile:true}:{}),...(context.刚才结果 && ref?.probabilities?.[ref.choice]>=0.84?{follow:ref.choice}:{}),recall:answers?.recall?.choice==='past',...(hint?{task:hint}:{})}:choice

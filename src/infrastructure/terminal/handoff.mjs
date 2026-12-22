@@ -8,7 +8,7 @@ import path from 'node:path'
 import { config, BRAIN, CLAUDE_PROJECTS, CODEX_SESSIONS, STATE_DIR, HOME } from '../config.mjs'
 import { readBrain, getSection, appendJournalSubsection, commitBrain, withBrainLock } from '../../memory/brain.mjs'
 import { readEvents, claudeEvent, codexEvent, isOwnRun, projectOf } from './sessions.mjs'
-import { ask } from '../models/llm.mjs'
+import { ask } from '../models/gateway.mjs'
 import { acquireLock } from '../scheduler/state.mjs'
 import { GIVE_UP_MS, canRetry, noteFailure } from '../retry.mjs'
 import { localDate, localHM, localStamp, isoLocal, addDays, keepHeadTail, log, readJSON, writeFileAtomic, redact } from '../util.mjs'
@@ -96,12 +96,34 @@ ${material}`
 // 材料 → 要点 → 追加到 journal/<date>.md 的「## heading」→ git commit。标题已存在则直接返回已有内容。失败抛错
 export async function writeHandoff({ date, heading, title, what, material, commitMsg }, { root = BRAIN, askFn = ask, timeoutMs = (config.chat.handoffTimeoutSec || 90) * 1000 } = {}) {
   const existing = findSubsection(date, heading, title, root)
+  if(existing&&!existing.summary)throw Error('交接记录为空，保留待交接内容')
   if (existing) return { date, summary: existing.summary, text: existing.text, reused: true }
-  const summary = String(await askFn(summaryPrompt(what, material), { model: config.llm.small, timeoutMs, tries: 1 })).trim()
+  if(material.length>TRANSCRIPT_MAX){
+    const pieces=[]
+    let offset=0
+    while(offset<material.length){
+      let end=Math.min(material.length,offset+TRANSCRIPT_MAX)
+      if(end<material.length){
+        const line=material.lastIndexOf('\n',end-1)
+        if(line>offset+TRANSCRIPT_MAX/2)end=line+1
+        if(/[\uD800-\uDBFF]/.test(material[end-1]))end--
+      }
+      const part=await writeHandoff({date,heading,title:title+' · 分段 '+(pieces.length+1),what,
+        material:material.slice(offset,end),commitMsg},{root,askFn,timeoutMs})
+      pieces.push(part.summary)
+      offset=end
+    }
+    // Full partial results are already durable, so a failed merge can resume.
+    material=pieces.map(s=>s.slice(0,Math.floor((TRANSCRIPT_MAX-pieces.length)/pieces.length))).join('\n')
+  }
+  const answer = await askFn(summaryPrompt(what, material), { model: config.llm.small, timeoutMs, tries: 1 })
+  const summary = typeof answer==='string'?redact(answer.trim()):''
   if (!summary) throw new Error('模型没有返回摘要')
   const file = await withBrainLock(() => appendJournalSubsection(date, heading, title, summary, root), root)
+  const stored=findSubsection(date,heading,title,root)
+  if(!stored?.summary)throw Error('交接写入后无法读回')
   await commitBrain([file], commitMsg, root).catch((e) => log(`交接摘要：brain git 提交失败：${e.message}`))
-  return { date, file, summary: redact(summary), text: `${title}\n\n${redact(summary)}` }
+  return { date, file, summary: redact(stored.summary), text: redact(stored.text) }
 }
 
 // ---------------- her handoff ----------------

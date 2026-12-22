@@ -122,3 +122,11 @@ test('a neutral title and final reply retain repository evidence from the middle
   assert.equal(result.answer,'已完成')
   assert.equal(result.sample.length,1)
 })
+test('existing workspace IDs survive classification and mixed tags stay filterable',async()=>{
+  const idx=workspaceIndex({classify:assert.fail})
+  const mixed={id:'work:custom',workSpace:['studio','personal','studio']}
+  const single={id:'work:single',workSpace:'设计组'}
+  await idx.update([mixed,single])
+  assert.deepEqual(idx.decorate(mixed).workSpace,['studio','personal'])
+  assert.deepEqual(idx.decorate(single).workSpace,['设计组'])
+})

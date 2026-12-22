@@ -97,3 +97,26 @@ test('初次弃权后只有分区和独立复核一致才允许打开，不能�
   assert.equal((await run(['contact','group'])).op,'ambiguous')
   assert.equal((await run(['contact','unknown'])).op,'ambiguous')
 })
+
+test('search navigation on filtered frames retains only closed vocabulary diagnostics',async()=>{
+  let trace
+  const result=await visualChat({rows:[],stage:0,target:{lookup:true,to:'private'},onObservation:v=>{trace=v}},
+    async()=>({page:'search',op:'query',editor:'private',x:320,y:80}))
+  assert.equal(result.op,'query')
+  assert.equal(trace,'search/query/unknown/point')
+  await visualChat({rows:[],stage:0,target:{lookup:true},onObservation:v=>{trace=v}},
+    async()=>({page:'private',op:'private',editor:'private'}))
+  assert.equal(trace,'unknown/unknown/unknown/noPoint')
+})
+test('a redraw before dispatch cannot put the model back into editing or re-send during verification',async()=>{
+  for(const [stage,op] of [[3,'send'],[4,'verified']]){
+    const result=await visualChat({stage,rows:stage===3?[title,body,send]:[title,body],target:{to:'测试'},
+      history:[{proposal:'inspectDraft'}]},async(prompt,d)=>{
+        assert.equal(d.history,undefined)
+        assert.doesNotMatch(prompt,/inspectDraft|compose/)
+        assert.match(prompt,/JSON/)
+        return {page:'chat',op}
+      })
+    assert.equal(result.op,op)
+  }
+})

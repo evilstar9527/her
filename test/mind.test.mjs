@@ -43,16 +43,16 @@ test('crash is scoped to one page, no replay, replacement accepts only fresh ste
     return child
   }})
   t.after(()=>screen.cancel())
-  const plan={app:'美团',goal:'看看附近外卖',readOnly:true}
+  const plan={app:'美团',goal:'搜附近外卖',query:'附近外卖',readOnly:true}
   const a=screen.start(plan), b=screen.start({app:'小红书',goal:'搜笔记',query:'笔记',readOnly:true})
   const exit=once(workers[0],'exit')
   workers[0].kill()
   await exit
   assert.deepEqual(lost,[a.id])
-  const next=(cmd,label)=>screen.next({id:cmd.id,step:0,nodes:[{label,ops:['tap']}]})
-  assert.equal((await next(a,'外卖')).op,'stop')
-  assert.equal((await next(b,'搜索入口')).op,'tap')
-  assert.equal((await next(screen.start(plan),'外卖')).op,'tap')
+  const next=cmd=>screen.next({id:cmd.id,step:0,nodes:[{label:'搜索框',ops:['type']}]})
+  assert.equal((await next(a)).op,'stop')
+  assert.deepEqual(await next(b),{op:'type',id:0,text:'笔记'})
+  assert.deepEqual(await next(screen.start(plan)),{op:'type',id:0,text:'附近外卖'})
   assert.equal(workers.length,3)
 })
 test('voice opens once, independently of personal Feishu and stops cleanly',async()=>{

@@ -1,6 +1,6 @@
 // 飞书语音：清理口语文本 → 按日预留 → 合成结算 → 转 Opus。实时通话独立计时。
 import { bailianKey } from '../../infrastructure/models/gateway.mjs'
-import { generate } from '../../infrastructure/models/gateway.mjs'
+import { generate,miniMaxSpeech } from '../../infrastructure/models/gateway.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -127,15 +127,7 @@ export async function synthesize(input, { cfg = vcfg(), fetch: fetchFn = globalT
   const settle = reserve(est, { budget: cfg.dailyBillableBudget, file: ledger, now })
   let json
   try {
-    const res = await fetchFn(`${cfg.base}/v1/t2a_v2`, {
-      method: 'POST', signal: AbortSignal.timeout(60000),
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: cfg.model, text, stream: false,
-        voice_setting: { voice_id: cfg.voiceId, speed: cfg.speed ?? 1, vol: 1, pitch: 0 },
-        audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
-      }),
-    })
+    const res=await miniMaxSpeech(cfg,text,apiKey,fetchFn)
     const raw = await res.text()
     try { json = JSON.parse(raw) } catch { json = null }
     if (!json) { settle(null); throw new Error(`MiniMax 合成失败：HTTP ${res.status} ${clip(oneLine(raw), 200)}`) }

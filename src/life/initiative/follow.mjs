@@ -1,5 +1,5 @@
 import { activeFollow, changeFollow, follow } from '../follow.mjs'
-import { clip, containsSecret, localStamp, oneLine, parseLocalStamp, redact, run } from '../../infrastructure/util.mjs'
+import { clip, containsSecret, localStamp, oneLine, parseLocalStamp, redact } from '../../infrastructure/util.mjs'
 import { mdEscape } from '../../tasks/thread-state.mjs'
 import { decideDelivery } from './rules.mjs'
 import { loadGateState } from './state.mjs'
@@ -25,8 +25,8 @@ export function captureReplies(messages, { now, file, botChatId }) {
 // GitHub 只接受结构化仓库和 PR 编号。不执行用户文本或模型生成的命令。
 async function checkPR(ref) {
   const [repo, number] = ref.split('#')
-  const { stdout } = await run('gh', ['pr','view',number,'--repo',repo,'--json','state'], { timeout: 20000 })
-  return JSON.parse(stdout).state
+  const {prState}=await import('../../tools/work/github.mjs')
+  return prState(repo,number)
 }
 
 export async function checkProgress(x, ctx) {

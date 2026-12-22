@@ -2,18 +2,18 @@ import { config } from '../config.mjs'
 import { bailianKey } from './bailian.mjs'
 
 const base=()=>config.gate.bailian.base
-const headers=key=>({Authorization:'Bearer '+key,'Content-Type':'application/json'})
+import {modelRequest} from './request.mjs'
 
 export async function recognize(wav,{fetch:request=globalThis.fetch,key}={}) {
   key ||= await bailianKey()
   if (!key) throw Error('没有百炼语音凭据')
-  const r=await request(base()+'/chat/completions',{
-    method:'POST',headers:headers(key),signal:AbortSignal.timeout(20000),redirect:'error',
-    body:JSON.stringify({model:'qwen3-asr-flash',messages:[{role:'user',content:[
-      {type:'input_audio',input_audio:{data:'data:audio/wav;base64,'+wav.toString('base64')}}
-    ]}]})
-  })
-  if (!r.ok) throw Error('百炼转写失败')
+  const r=await modelRequest(base()+'/chat/completions',{model:'qwen3-asr-flash',messages:[{role:'user',content:[
+    {type:'input_audio',input_audio:{data:'data:audio/wav;base64,'+wav.toString('base64')}}
+  ]}]},{key,signal:AbortSignal.timeout(20000),fetchFn:request})
+  if (!r.ok) {
+    await r.body?.cancel?.().catch(()=>{})
+    throw Object.assign(Error('百炼转写失败'),{status:r.status})
+  }
   const text=(await r.json()).choices?.[0]?.message?.content
   if (typeof text!=='string') throw Error('百炼转写响应异常')
   return text
@@ -24,8 +24,8 @@ export async function generate(text,cfg,key,request,settle) {
   const signal=AbortSignal.timeout(45000)
   let r
   try {
-    r=await request(url,{method:'POST',headers:headers(key),signal,redirect:'error',
-      body:JSON.stringify({model:cfg.model,input:{text,voice:cfg.voiceId,language_type:'Chinese'}})})
+    r=await modelRequest(url,{model:cfg.model,input:{text,voice:cfg.voiceId,language_type:'Chinese'}},
+      {key,signal,fetchFn:request})
   } catch(e) {
     if (['ENOTFOUND','EAI_AGAIN','ECONNREFUSED','ENETUNREACH'].includes(e.cause?.code)) settle(null)
     throw Error('百炼语音合成请求失败')

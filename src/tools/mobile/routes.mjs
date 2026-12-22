@@ -1,5 +1,4 @@
 import {paths} from './paths.mjs'
-import {landmark} from './experience.mjs'
 import {navigationSkill} from './skills.mjs'
 import {appKey} from './app-pages.mjs'
 import {createHash} from 'node:crypto'
@@ -7,7 +6,8 @@ import {readJSON,writeFileAtomic} from '../../infrastructure/util.mjs'
 
 // Persist only generic UI vocabulary. Never store the goal, text, contacts,
 // coordinates, screenshots, node IDs, or hashes of page content.
-export const controls=/^(我的|美食|个人列表入口|音乐列表入口|搜索入口|搜索框|已填搜索框|搜索|查找|外卖|消息|聊天|通讯录|首页|发现|推荐|视频|动态|分类|书架|书城|阅读|目录|排行|短剧|购物车|商品|店铺|订单|客服|频道|历史记录|稍后再看|好友|文件传输助手|私信|会话|通知|评论和@|返回上一页|更多|笔记|综合|最新|全部|详情|选规格|返回|返回 按钮|关闭弹窗)$/
+const vocabulary='我的|美食|我的收藏|收藏夹|音乐收藏夹|音乐|搜索入口|搜索框|已填搜索框|搜索|查找|外卖|消息|聊天|通讯录|首页|发现|推荐|视频|动态|分类|书架|书城|阅读|目录|排行|短剧|购物车|商品|店铺|订单|客服|频道|历史记录|稍后再看|好友|文件传输助手|私信|会话|通知|评论和@|返回上一页|更多|笔记|综合|最新|全部|详情|选规格|返回|返回 按钮|关闭弹窗'.split('|')
+export const controls=new RegExp('^('+vocabulary.join('|')+')$')
 const digest=value=>createHash('sha256').update(value).digest('hex').slice(0,24)
 function purpose(goal){
   if(/外卖|选餐|购物车|加购|结算/.test(goal))return 'meal'
@@ -35,16 +35,14 @@ export function routes(file,clock=Date.now,seed=[]){
     const capabilities=Object.keys(semantic?.permission??{}).filter(k=>semantic.permission[k]).sort()
     const intent=capabilities.length?digest(JSON.stringify(capabilities)):
       semantic?(['near','food'].includes(semantic.routine)?'meal':semantic.search?'search':'browse'):purpose(goal)
-    const skill=navigationSkill(goal,semantic)
+    const targets=semantic?[]:vocabulary.filter(label=>goal.includes(label))
+    const skill=navigationSkill(goal,semantic,targets)
     const group=digest(appKey(app))
     let prefix=digest(JSON.stringify([group,skill?.key||intent])),pending,diverged=false
     const tree=semantic && paths(file+'.paths',digest(JSON.stringify([group,intent,skill?.key,readOnly])),controls,clock)
     let candidate
     const outcomes=new Map()
     const trail=[],steps=[]
-    const anchors=new Map()
-    let check
-    const attempted=new Set()
     return {
       assess(edge){
         tree?.assess(edge)
@@ -62,33 +60,13 @@ export function routes(file,clock=Date.now,seed=[]){
           flush()
         }else if(edge.assessment==='advanced' && edge.result==='new')outcomes.set(key,item)
       },
-      observe(view,state,skipped,path=[]){
+      observe(view,state,skipped){
         const navigation=tree?.observe(view,state,skipped)
         let confirmed=false
-        if(check){
-          const {edge,arrived,replayed}=check
-          if(!skipped && arrived(view,path)){
-            anchors.set(edge.key,edge)
-            confirmed=replayed
-          }else if(replayed){
-            save(edge,false)
-            flush()
-          }
-          check=null
-        }
-        const anchor=readOnly?landmark(appKey(app),skill,view):undefined
-        const label=anchor?.node.label
-        // Android can publish the same navigation bar on a skeleton and
-        // the populated feed. Keep broad size bands without hashing content.
-        const density=Math.floor(Math.log2(Math.max(1,view.length)))
-        const keyForAnchor=anchor && digest(JSON.stringify(['anchor-v2',group,skill.key,label,density]))
-        const learned=anchor && !skipped && !attempted.has(keyForAnchor) &&
-          rows.some(r=>r.key===keyForAnchor && r.label===label && r.score>=2)
-        const edge=anchor && {key:keyForAnchor,label}
         const labels=view.filter(n=>controls.test(n.label)).map(n=>n.label).sort()
         const key=digest(JSON.stringify([group,intent,labels]))
-        const shape=digest(JSON.stringify(view.filter(n=>controls.test(n.label))
-          .map(n=>[n.label,...n.ops.slice().sort()]).sort()))
+        const shape=digest(JSON.stringify([Math.floor(Math.log2(Math.max(1,view.length))),view.filter(n=>controls.test(n.label))
+          .map(n=>[n.label,...n.ops.slice().sort()]).sort()]))
         if(pending){
           if(skipped || state===pending.state || (pending.expected && pending.expected!==shape)){
             if(!skipped && state===pending.state && !pending.waited){
@@ -116,14 +94,10 @@ export function routes(file,clock=Date.now,seed=[]){
         }))
         const edges=matches.filter(r=>r.prefix===branch && r.score>0 && /^[a-f0-9]{24}$/.test(r.next))
         const best=edges.length===1 && edges[0]
-        const fast=!anchor && !diverged && labels.length>=2 && best?.score>=2 && skill?.allows(best.label) &&
+        const fast=!skipped && !diverged && labels.length>=2 && best?.score>=2 && skill?.allows(best.label) &&
           available.find(n=>n.label===best.label)
-        return {hints,confirmed,fast:learned?anchor.node:fast,routes:navigation?.candidates,record(action,replayed=false){
+        return {hints,confirmed,fast,routes:navigation?.candidates,record(action,replayed=false){
           navigation?.record(action)
-          if(anchor && action.op==='tap' && action.id===anchor.node.id){
-            attempted.add(keyForAnchor)
-            check={edge,arrived:anchor.arrived,replayed}
-          }
           const node=available.find(n=>n.id===action.id)
           candidate=node && action.op==='tap'?{key,label:node.label,id:node.id,state}:undefined
           if(action.op==='tap')steps.push(node?.label||'打开详情')
@@ -145,13 +119,11 @@ export function routes(file,clock=Date.now,seed=[]){
       },
       finish(success){
         tree?.finish(success)
-        if(success && (trail.length || anchors.size || outcomes.size)){
+        if(success && (trail.length || outcomes.size)){
           for(const item of outcomes.values())save(item,true)
-          for(const edge of anchors.values())save(edge,true)
           for(const item of trail)save(item,true,steps.slice(0,16))
           flush()
         }
-        anchors.clear()
         trail.length=0
       }
     }

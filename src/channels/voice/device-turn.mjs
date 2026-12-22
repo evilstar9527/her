@@ -29,10 +29,10 @@ export function deviceActions({agent,call,discard,jobs,wechat,plans,dispatch,lit
       wechat.clear()
       call.listening=call.quiet=false
       const already=[...plans.values()].some(p=>p.app==='手机自检' && !p.orphan && p.until>Date.now())
-      if(!already)dispatch({id:randomUUID(),selfCheck:true},{app:'手机自检',goal:'后台检查锁屏状态与电量'})
+      if(!already)await dispatch({id:randomUUID(),selfCheck:true},{app:'手机自检',goal:'后台检查锁屏状态与电量'})
       return literal(t,{literal:already?'已经在自检了。':'已开始自检，至少需要四十五秒。可以挂断了。'})
     }
-    const check=!agent && call.screenClient>=5 && call.inboxClient && !plans.size && claimCheck(dir,phrase)
+    const check=!operations.remote && !agent && call.screenClient>=5 && call.inboxClient && !plans.size && claimCheck(dir,phrase)
     if(check){
       call.planning=null
       t.privateAction=true
@@ -65,7 +65,7 @@ export function deviceActions({agent,call,discard,jobs,wechat,plans,dispatch,lit
         jobs.consume('')
         wechat.clear()
         if(call.duplex)send('response.cancel')
-        const question=target.question || operations.handoff(target.app,page,index,!!agent || index==null || /主屏|接管|切过来/.test(t.user))
+        const question=target.question || await operations.handoff(target.app,page,index,!!agent || index==null || /主屏|接管|切过来/.test(t.user))
         record(question?'handoffBlocked':'handoffDispatched')
         if(question)return literal(t,{literal:question})
         call.lastScreen=null
@@ -111,7 +111,7 @@ export function deviceActions({agent,call,discard,jobs,wechat,plans,dispatch,lit
       }
       if(message?.send || message?.lookup){
         call.lastScreen=null
-        if(!operations.wechat(message,{allowCurrent:!!agent && !!message.send && !message.background && currentWechatEnabled()}))
+        if(!await operations.wechat(message,{allowCurrent:!!agent && !!message.send && !message.background && currentWechatEnabled()}))
           return literal(t,{literal:'手机任务通道没有连上，这条微信没有发。'})
         record(message.lookup?'wechatLookupDispatched':'wechatDispatched')
       }else{
@@ -123,7 +123,7 @@ export function deviceActions({agent,call,discard,jobs,wechat,plans,dispatch,lit
       schedule()
       return
     }
-    const query=agent?(selected.plan?.creator || selected.plan?.readOnly && ['美团','哔哩哔哩','小红书'].includes(selected.plan.app) && !selected.plan.semantic.permission.showResult
+    const query=agent?(selected.plan?.creator || selected.plan?.readOnly && !selected.plan.semantic?.permission?.showResult
       ?{...selected.plan,topic:selected.plan.query}:null):!call.listening && call.screenClient>=6 && privateOnly(t.user) && readRequest(t.user)
     if(query){
       call.planning=null
@@ -133,7 +133,8 @@ export function deviceActions({agent,call,discard,jobs,wechat,plans,dispatch,lit
       if(call.duplex)send('response.cancel')
       call.lastScreen=null
       let dispatched=false
-      operations.lookup(query,{onDispatch:()=>{dispatched=true;record('phoneReadDispatched')}}).catch(()=>record('error'))
+      const lookup=operations.lookup(query,{onDispatch:()=>{dispatched=true;record('phoneReadDispatched')}}).catch(()=>record('error'))
+      if(operations.remote)await lookup
       if(think && dispatched)return literal(t,{literal:query.topic?'已把搜索任务发给手机了。':'我让手机去查了。'})
       call.turn=null
       schedule()

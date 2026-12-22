@@ -1,0 +1,7 @@
+[Unit]
+Description=Hourly Her recovery point
+[Timer]
+OnCalendar=hourly
+Persistent=true
+[Install]
+WantedBy=timers.target

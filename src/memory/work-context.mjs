@@ -1,6 +1,7 @@
 // her chat 的记忆：每次运行注入的上下文（记忆协议 + her context 情境 + 话题专属部分）、关闭话题时的交接摘要。
 // 分层：CORE.md / preferences/general.md 由全局 CLAUDE.md 加载（没加载时这里兜底）；场景偏好与知识由模型自己用 brain MCP 查；
 // 情境（时间、待办、今天推送过什么、最近会话）来自 context.buildContext。系统提示词不进会话历史，所以每次运行都重新组装。
+import {createHash} from 'node:crypto'
 import path from 'node:path'
 import { config, BRAIN, CLAUDE_PROJECTS, HOME } from '../infrastructure/config.mjs'
 import { readBrain } from './brain.mjs'
@@ -68,7 +69,7 @@ export function buildChatContext({ root = BRAIN, now = new Date(), claudeMd, mod
 // gptTurns：Claude 中转故障期间 GPT 代答的几轮（话题的 t.gptTurns），按时间并进会话记录一起总结
 // 增量（her chat 巡检：话题闲置 ≥ handoff.idleMin 分钟就先写一段）：after = 上次总结到的时刻，只总结之后的部分；cont = 之前写过，标题加"（续）"；
 // partial / cont 时新增部分是短会话（寒暄、一句"好的"）就先不写，等之后连同新内容一起
-export async function handoff({ sessionId, startedAt, lastActiveAt, cwd = config.chat.cwd || HOME, topic = '', checkShort = false, routeTurns = null, gptTurns = null, after = null, cont = false, partial = false }, {
+export async function handoff({ sessionId, startedAt, lastActiveAt, cwd = config.chat.cwd || HOME, topic = '', checkShort = false, routeTurns = null, gptTurns = null, after = null, cont = false, partial = false, force = false }, {
   root = BRAIN, projectsRoot = CLAUDE_PROJECTS, askFn = ask, timeoutMs = (config.chat.handoffTimeoutSec || 90) * 1000,
 } = {}) {
   const sid8 = String(sessionId).slice(0, 8)
@@ -80,14 +81,15 @@ export async function handoff({ sessionId, startedAt, lastActiveAt, cwd = config
   const stamped = s.turns.filter((e) => e.ts)
   Object.assign(s, { userCount: s.turns.filter((e) => e.kind === 'user').length, chars: s.turns.reduce((n, e) => n + e.text.length, 0), start: stamped[0]?.ts || null, end: stamped.at(-1)?.ts || null })
   if (!s.turns.length) { if (!after) log(`chat 交接：会话 ${sid8} 没有可总结的内容，跳过`); return null }
-  if ((checkShort || cont || partial) && isShortSession(s)) { if (!partial) log(`chat 交接：会话 ${sid8} ${cont ? '新增部分' : ''}是短会话，不写摘要`); return null }
+  if (!force && (checkShort || cont || partial) && isShortSession(s)) { if (!partial) log(`chat 交接：会话 ${sid8} ${cont ? '新增部分' : ''}是短会话，不写摘要`); return null }
   const end = new Date(s.end || lastActiveAt || Date.now())
   const start = new Date(s.start || startedAt || end)
   const title = `### ${sid8} · ${span(start, end)}${topic ? ` · ${clip(topic.replace(/\s+/g, ' '), 30)}` : ''}${cont ? '（续）' : ''}`
+  const id=routeTurns?' · '+createHash('sha256').update(JSON.stringify([sessionId,s.turns])).digest('hex').slice(0,12):''
   const r = await writeHandoff({
-    date: localDate(start), heading: CHAT_HEADING, title, what: `在飞书私聊中处理任务的一个会话${cont ? '（接着之前的部分）' : ''}`,
-    material: materialOf(s.turns), commitMsg: `her chat 交接 ${sid8}${cont ? '（续）' : ''}`,
+    date: localDate(start), heading: CHAT_HEADING, title:title+id, what: `在飞书私聊中处理任务的一个会话${cont ? '（接着之前的部分）' : ''}`,
+    material: materialOf(s.turns,Number.MAX_SAFE_INTEGER), commitMsg: `her chat 交接 ${sid8}${cont ? '（续）' : ''}`,
   }, { root, askFn, timeoutMs })
   log(`chat 交接：会话 ${sid8} 的${partial ? '增量' : ''}摘要${r.reused ? '已存在于' : '已写入'} journal/${r.date}.md`)
-  return { ...r, end: s.end || null }
+  return { ...r, end: s.end || null, receipt:{date:r.date,title:title+id} }
 }

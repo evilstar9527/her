@@ -4,7 +4,6 @@ import android.app.Service;
 import android.content.*;
 import android.os.*;
 import android.view.Display;
-import android.widget.Toast;
 import org.json.JSONObject;
 
 // The accessibility service binds to this private service. Only short messages
@@ -28,6 +27,7 @@ public final class ActionLink extends Service {
     static void lost(Messenger old){
         if(worker!=old)return;
         worker=null;
+        TaskChannel.bindingChanged();
         for(String id:current)forward("screen-paused:"+id+":手机操作服务断开。");
         current.clear();busy=false;
     }
@@ -39,6 +39,7 @@ public final class ActionLink extends Service {
             Messenger next=m.replyTo;
             worker=next;
             channel.start();
+            TaskChannel.bindingChanged();
             try{next.getBinder().linkToDeath(()->mainLost(next),0);}
             catch(RemoteException e){lost(next);}
         }else if(connected() && worker.equals(m.replyTo)){
@@ -81,13 +82,15 @@ public final class ActionLink extends Service {
         }
         if(id!=null){
             forward("screen-paused:"+id+":手机操作未连接。");
-            Toast.makeText(c,"请开启 her 手机操作",Toast.LENGTH_SHORT).show();
+            Notice.show(c,"请开启 her 手机操作",false);
         }
     }
     static final class Client implements ServiceConnection {
         volatile Messenger service;
         final Messenger inbox;
+        final Food owner;
         Client(Food actions){
+            owner=actions;
             inbox=new Messenger(new Handler(Looper.getMainLooper(),m->{
                 if(m.what!=RUN || service==null || Food.active!=actions)return true;
                 Bundle b=m.getData();
@@ -103,8 +106,14 @@ public final class ActionLink extends Service {
             try{service.send(m);}catch(RemoteException ignored){}
         }
         public void onServiceConnected(ComponentName name,IBinder binder){
+            if(Food.active!=owner)return;
+            owner.main.removeCallbacks(owner.reconnect);
+            owner.bindFailures=0;
             service=new Messenger(binder);send(REGISTER,null,false);
+            owner.reportBusy();
         }
-        public void onServiceDisconnected(ComponentName name){service=null;}
+        public void onServiceDisconnected(ComponentName name){service=null;owner.retryBinding();}
+        public void onBindingDied(ComponentName name){onServiceDisconnected(name);}
+        public void onNullBinding(ComponentName name){onServiceDisconnected(name);}
     }
 }

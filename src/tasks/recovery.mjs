@@ -1,3 +1,4 @@
+import {sampleMs,trialPlan} from '../tools/mobile/trials.mjs'
 import {budget,suspend} from '../tools/mobile/lifetime.mjs'
 
 export const validId=id=>typeof id==='string' && /^[a-f0-9-]{36}$/.test(id)
@@ -19,6 +20,12 @@ export function recoverMobile({db,plans,life,history,transition,agent,now,fresh}
       if(j.canReenter==null && j.readOnly && j.query && !j.baseline && !j.issued.length &&
           !j.permissions?.showResult && j.causes?.includes('loop'))j.canReenter=true
       suspend(p.job,now(),'restart')
+      // Carry consumed active time forward across comparison protocol changes.
+      if(j.trial && j.readOnly && trialPlan(j.arm,j.run) && j.sampleBudgetMs!==sampleMs){
+        const spent=Math.max(0,(j.sampleBudgetMs??(j.remaining<=sampleMs?sampleMs:budget.active))-j.remaining)
+        j.remaining=Math.min(j.remaining,Math.max(0,sampleMs-spent))
+        j.sampleBudgetMs=sampleMs
+      }
       const active={...p,goal:p.job.goal,readOnly:p.job.readOnly,objective:true,semantic:{permission:p.job.permissions},until:p.job.deadline}
       plans.set(p.id,active)
       life.attach(p.id,active)
@@ -26,7 +33,7 @@ export function recoverMobile({db,plans,life,history,transition,agent,now,fresh}
     }
     if(p?.job)continue
     if(validId(p?.id) && fresh(p.at))plans.set(p.id,{app:p.app,at:p.at,until:p.at+budget.legacy,orphan:true,
-      taskId:p.taskId,sentPreviously:p.sentPreviously,reviewTransfer:p.reviewTransfer,handoff:p.handoff,awaitChat:p.awaitChat,sendOnly:p.sendOnly,
+      taskId:p.taskId,callbackId:p.callbackId,sentPreviously:p.sentPreviously,reviewTransfer:p.reviewTransfer,handoff:p.handoff,awaitChat:p.awaitChat,sendOnly:p.sendOnly,
       wechatTarget:p.viewOnly?{viewOnly:true}:p.lookup?{lookup:true}:undefined})
   }
   // Repair a crash between writing a checkpoint and recording its outcome.

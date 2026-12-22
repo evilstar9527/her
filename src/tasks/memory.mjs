@@ -1,3 +1,4 @@
+import {activeFact as active,newestFact,reinforce} from '../memory/facts.mjs'
 import {randomUUID} from 'node:crypto'
 import {containsSecret,MASK} from '../infrastructure/util.mjs'
 import {privateOnly} from '../mind/privacy.mjs'
@@ -12,12 +13,11 @@ export function noteStore({db,persist,token,remove,grams}){
     const personal=space==='personal'
     const rows=personal?db.notes:((db.spaces??={})[space]??=[])
     const ref=m=>'memory:'+space+':'+m.id
-    const active=m=>!m.outdated&&!m.muted&&!m.closed
     if(r.operation==='get'){
       const query=r.query??'',terms=grams(query)
       const ranked=rows.filter(active).map(m=>({m,score:Number(!!query && m.quote.includes(query)) * 1000+
         [...grams(m.quote)].filter(x=>terms.has(x)).length || 0}))
-      return {items:ranked.sort((a,b)=>b.score-a.score||b.m.at-a.m.at||b.m.id-a.m.id).slice(0,20)
+      return {items:ranked.sort((a,b)=>b.score-a.score||newestFact(a.m,b.m)).slice(0,20)
         .map(({m})=>({id:ref(m),at:m.at,value:m.quote,version:token(m)}))}
     }
     const value=batchTurn?r.value:r.value?.trim()
@@ -28,7 +28,7 @@ export function noteStore({db,persist,token,remove,grams}){
     if(batchTurn){
       if(!personal || r.operation!=='put' || !batchTurn.user.includes(value))throw Error('invalid batch')
       const prior=rows.find(x=>active(x)&&x.quote===value)
-      if(prior)return prior
+      if(prior){reinforce(prior,batchTurn);return prior}
       const entry={id:db.next++,quote:value,at:batchTurn.at,source:batchTurn.id}
       rows.push(entry)
       return entry

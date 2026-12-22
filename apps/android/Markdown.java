@@ -4,7 +4,6 @@ import android.graphics.Typeface;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.*;
-import android.widget.TextView;
 import org.commonmark.ext.gfm.strikethrough.*;
 import org.commonmark.ext.gfm.tables.*;
 import org.commonmark.node.*;
@@ -17,16 +16,19 @@ final class Markdown {
         TablesExtension.create(),StrikethroughExtension.create())).build();
     private final SpannableStringBuilder out=new SpannableStringBuilder();
 
-    static void bind(TextView view,String source){
-        view.setText(render(source));
+    static Node parse(String source){
+        return source.isEmpty()||source.length()>120000?null:PARSER.parse(source);
+    }
+    static CharSequence styled(Node node){
+        Markdown md=new Markdown();
+        md.visit(node,0);
+        return md.out;
     }
     static String plain(String source){return render(source).toString();}
     static CharSequence render(String source){
-        if(source.isEmpty()||source.length()>120000)return source;
         try{
-            Markdown md=new Markdown();
-            md.visit(PARSER.parse(source),0);
-            return md.out;
+            Node doc=parse(source);
+            return doc==null?source:styled(doc);
         }catch(RuntimeException|StackOverflowError e){
             return source;
         }
@@ -54,7 +56,7 @@ final class Markdown {
     private void children(Node node,int depth){
         for(Node child=node.getFirstChild();child!=null;child=child.getNext()){
             if(child.getPrevious()!=null){
-                if(child instanceof TableCell)out.append("   │   ");
+                if(child instanceof TableCell)out.append(" · ");
                 else if(child instanceof TableRow||child instanceof TableBody)out.append('\n');
                 else if(child instanceof Block)out.append(node instanceof ListItem?"\n":"\n\n");
             }

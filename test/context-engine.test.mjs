@@ -121,3 +121,44 @@ test('从订阅发现线索后跨工具检索，能并行追查，随后只提�
   assert.equal(output.answer,'完成读取')
   assert.deepEqual(ops,['unread.count','web.search','repositories.search'])
 })
+
+test('同义来源只增强一次，纠正后语音、计划、生活页与重启不再引用旧称呼',async()=>{
+  let t=now,batch
+  const dir=mkdtempSync(join(STATE_DIR,'shared-evidence-'))
+  const open=()=>conversation({dir,clock:()=>t,answer:()=> '好',parse:()=>batch})
+  const c=open()
+  async function remember(quote,equivalentTo,replaced=[]){
+    t+=1000
+    const note={kind:'relationship',quote,n:1,equivalentTo}
+    batch={notes:[note,note],replaced}
+    await c.chat(String(t),quote)
+    await c.reflect(t)
+  }
+  await remember('我喜欢你叫我小舟')
+  const id=c.contextFor().relationship[0].id
+  await remember('我喜欢被你叫小舟',id)
+  assert.equal(open().contextFor({purpose:'plan'}).relationship[0].mentions,2)
+  assert.equal(c.lifeView().rows.find(x=>x.id===id).mentions,2)
+  await remember('现在我喜欢你叫我小星',undefined,[id])
+  const restored=open()
+  assert.doesNotMatch(restored.voiceTurn('怎么称呼我'),/小舟/)
+  assert.match(restored.voiceTurn('怎么称呼我'),/小星/)
+  assert.doesNotMatch(JSON.stringify(restored.contextFor({purpose:'plan'})),/小舟/)
+  assert.doesNotMatch(JSON.stringify(restored.lifeView().timeline),/小舟/)
+})
+test('同一时段按不同日期归纳，暂停与清空立即影响全部投影',()=>{
+  const daily=activity({},()=>{})
+  const context=contextEngine({memory:{daily,relationships:()=>[]},preferences:()=>[],objectives:()=>[],clock:()=>now})
+  for(const days of [3,2,1]){
+    for(let i=0;i<5;i++)daily.record('Mac','阅读',now-days*86400000+i*60000)
+    if(days>1)assert.deepEqual(context().rhythms,[])
+  }
+  assert.equal(context().rhythms[0].days,3)
+  assert.deepEqual(context().recentSamples,[])
+  assert.equal(context({workSpace:['alpha']}).rhythms,undefined)
+  daily.control('暂停生活感知')
+  assert.deepEqual(context().rhythms,[])
+  daily.control('恢复生活感知')
+  daily.control('清空生活感知')
+  assert.deepEqual(context().rhythms,[])
+})

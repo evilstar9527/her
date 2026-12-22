@@ -32,7 +32,7 @@ final class PageTracker {
         if(!locked)collect(list,sample);
         return new JSONObject().put("locked",locked).put("pages",list);
     }
-    private static final okhttp3.OkHttpClient http=new okhttp3.OkHttpClient.Builder()
+    private static final okhttp3.OkHttpClient http=new okhttp3.OkHttpClient.Builder().followRedirects(false)
         .callTimeout(2400,java.util.concurrent.TimeUnit.MILLISECONDS).build();
     private static class Sample {
         int id=-1,display;
@@ -54,8 +54,8 @@ final class PageTracker {
                         WindowFrame frame=new WindowFrame(result,sample.bounds,true);
                         if(service.getSystemService(KeyguardManager.class).isKeyguardLocked())return;
                         String json=new JSONObject().put("id",ticket).put("stage","page").put("image",frame.jpeg).toString();
-                        okhttp3.Request req=new okhttp3.Request.Builder().url(Endpoint.URL.replace("ws://","http://").replace("/call","/transfer-test"))
-                            .header("X-Companion-Client","android").post(okhttp3.RequestBody.create(okhttp3.MediaType.parse("application/json"),json)).build();
+                        okhttp3.Request req=new okhttp3.Request.Builder().url(Endpoint.URL.replace("wss://","https://").replace("ws://","http://").replace("/call","/transfer-test"))
+                            .header("X-Companion-Client","android").header("X-Companion-History",History.clientKey(service)).post(okhttp3.RequestBody.create(okhttp3.MediaType.parse("application/json"),json)).build();
                         try(okhttp3.Response res=http.newCall(req).execute()){
                             page=new JSONObject(res.body().string()).optString("page",null);
                         }

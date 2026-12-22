@@ -259,7 +259,9 @@ export class LarkAuthError extends Error {
 const AUTH_RE = /re-?login|auth(orization)?\s*(expired|required|failed)|not logged in|token (expired|invalid)|invalid token|unauthori[sz]ed|99991663|99991677|99991668|20005|refresh[_ ]token/i
 export const isAuthError = (s) => AUTH_RE.test(String(s))
 
+import {split,request as callService} from '../../infrastructure/wire.mjs'
 export async function lark(args, { timeout = 180000, signal } = {}) {
+  if(split)return callService('execution','lark',[args,timeout],{ms:timeout+2000,signal})
   let stdout
   try {
     ({ stdout } = await run(F.larkCli, args, { timeout, signal }))

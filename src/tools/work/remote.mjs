@@ -20,11 +20,13 @@ function remoteMain() {
   for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.once(sig, stop)
   lines.on('line', line => {
     if (!child) {
-      const { args, cwd } = JSON.parse(line)
+      const { args, cwd, prompt } = JSON.parse(line)
       process.env.PATH = process.env.HOME + '/.local/bin:' + process.env.PATH
       child = require('node:child_process').spawn('claude', args, { cwd, detached: true, stdio: ['pipe', 'inherit', 'inherit'] })
       child.stdin.on('error', () => {})
+      child.on('error',()=>process.exit(1))
       child.on('exit', code => process.exit(code ?? 1))
+      if(typeof prompt==='string')child.stdin.end(prompt)
     } else if (line === 'EOF') {
       complete = true
       child.stdin.end()
@@ -33,13 +35,20 @@ function remoteMain() {
   lines.on('close', stop)
 }
 
-export function remoteCommand(machine, args) {
-  const { socket, target, cwd } = machine
+export const remoteGuard=()=>JSON.stringify(guardSettings(hook))
+export const sshPath='PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH; '
+export function sshArgs({socket,target,configFile,controlPath}){
   const opts = ['-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oForwardAgent=no', '-oConnectTimeout=8', '-oServerAliveInterval=15', '-oServerAliveCountMax=3']
+  if(configFile)opts.push('-F',configFile)
+  if(controlPath)opts.push('-oCompression=yes','-oControlMaster=auto','-oControlPersist=360','-S',controlPath)
   if (socket && fs.existsSync(socket)) opts.push('-S', socket)
+  return [...opts,'--',target]
+}
+export function remoteCommand(machine, args, prompt) {
+  const {cwd}=machine
   return {
     exe: '/usr/bin/ssh',
-    args: [...opts, '--', target, 'node -e ' + quote('(' + remoteMain.toString() + ')()') + ' her-chat-remote'],
-    header: JSON.stringify({ cwd, args: [...args, '--strict-mcp-config', '--settings', JSON.stringify(guardSettings(hook))] }),
+    args: [...sshArgs(machine), sshPath+'node -e ' + quote('(' + remoteMain.toString() + ')()') + ' her-chat-remote'],
+    header: JSON.stringify({ cwd, prompt, args: [...args, '--strict-mcp-config', '--settings', remoteGuard()] }),
   }
 }

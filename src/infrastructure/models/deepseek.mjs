@@ -1,3 +1,4 @@
+import {cloudSecret} from '../secrets.mjs'
 import { modelRequest } from './request.mjs'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -8,6 +9,7 @@ import {registerSecret} from '../util.mjs'
 // Read only a literal assignment. Never source startup scripts or expand variables.
 export async function deepseekKey(env=process.env,home=HOME){
   if(env.HER_OFFLINE==='1')return null
+  if(env.HER_EDGE_DIR)return cloudSecret('deepseek')
   let key=env.DEEPSEEK_API_KEY?.trim()
   if(!key){
     const rc=await readFile(join(home,'.zshrc'),'utf8').catch(()=>'')

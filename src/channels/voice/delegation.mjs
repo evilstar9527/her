@@ -36,10 +36,10 @@ export function delegation({think,call,discard,dispatchInBackground,camera,memor
       call.quiet=call.listening=false
       call.planning=null
       discard(t)
-      const operation=execute.parallel(batch.executions,{adapters:batch.adapters,onPrepared:message=>{
+      const operation=execute.parallel(batch.executions,{adapters:batch.adapters,onPrepared:async message=>{
         if([...plans.values()].some(p=>p.until>Date.now() && appKey(p.app)==='微信'))
           return {literal:'微信正在执行另一件事，未发送。'}
-        const dispatched=operations.wechat(message,{allowCurrent:!message.background&&currentWechatEnabled()})
+        const dispatched=await operations.wechat(message,{allowCurrent:!message.background&&currentWechatEnabled()})
         return {literal:dispatched?'已交给手机，等待发送回执。':'没有派发到手机。'}
       }})
       const receipt=await dispatchInBackground(t,operation,'我分开处理。')
@@ -66,7 +66,10 @@ export function delegation({think,call,discard,dispatchInBackground,camera,memor
       }
       if(call.closed || call.turn!==t || t.abort.signal.aborted || t.epoch!==memory.memoryEpoch?.())return
       if(direct || !selected?.choice && selected?.literal && !selected?.stage){
-        if(selected?.pending){call.turn=null;schedule();return}
+        if(selected?.pending){
+          if(execution.tool==='plan'&&selected.literal)return literal(t,selected)
+          call.turn=null;schedule();return
+        }
         return literal(t,selected||{literal:'没有收到任务回执。'})
       }
     }
